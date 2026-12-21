@@ -64,6 +64,19 @@ function Resolve-StoreProduct {
     $hits[$n - 1]
 }
 
+# Runs winget.exe on the console directly and returns its exit code. Piping it (| Out-Host) holds back
+# unfinished lines, so the "[Y] Yes [N] No:" prompt would only appear after the answer was typed.
+function Invoke-WinGet {
+    param([string[]]$Options)
+    $cmd = Get-Command winget
+    if ($cmd.CommandType -eq 'Application') {
+        $quoted = $Options | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+        return (Start-Process -FilePath $cmd.Source -ArgumentList $quoted -NoNewWindow -Wait -PassThru).ExitCode
+    }
+    & winget @Options | Out-Host   # a PowerShell wrapper or test double
+    $LASTEXITCODE
+}
+
 function Save-StoreRelease {
     param([string]$ProductId)
     # Keep these names short: WinGet renames each file into $raw, and the whole path must stay
@@ -74,22 +87,27 @@ function Save-StoreRelease {
     $flat = Join-Path $work 'r'
     $null = [IO.Directory]::CreateDirectory($flat)
     try {
+        # No --platform: apps such as Microsoft Journal ship only a Universal package, and WinGet
+        # rejects those for Windows.Desktop with "No applicable Microsoft Store package found".
         $options = @('download','--id',$ProductId,'--exact','--source','msstore',
-            '--architecture',$Arch,'--platform','Windows.Desktop','--download-directory',$raw)
+            '--architecture',$Arch,'--download-directory',$raw)
         if ($SkipLicense) { $options += '--skip-license' }
-        # Run winget.exe on the console directly. Piping it (| Out-Host) holds back unfinished lines,
-        # so the agreement prompt "[Y] Yes [N] No:" would only appear after the answer was typed.
-        $cmd = Get-Command winget
-        if ($cmd.CommandType -eq 'Application') {
-            $args2 = $options | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
-            $code = (Start-Process -FilePath $cmd.Source -ArgumentList $args2 -NoNewWindow -Wait -PassThru).ExitCode
-        } else {
-            & winget @options | Out-Host   # a PowerShell wrapper or test double
-            $code = $LASTEXITCODE
-        }
+        $code = Invoke-WinGet $options
         if ($code -ne 0) { throw "WinGet download failed ($code)." }
 
         $items = @(Get-ChildItem -LiteralPath $raw -Recurse -File -Force)
+        # WinGet puts main packages in the top folder and names their platform (_Desktop_, _Universal_, ...).
+        # If an app has one per platform, keep the desktop package, or else the Universal one.
+        $mains = @($items | Where-Object { $_.DirectoryName -eq (Get-Item -LiteralPath $raw).FullName -and $_.Extension -in '.appx','.msix','.appxbundle','.msixbundle' })
+        if ($mains.Count -gt 1) {
+            $keep = @($mains | Where-Object Name -match '_Desktop_')
+            if (!$keep.Count) { $keep = @($mains | Where-Object Name -match '_Universal_') }
+            if ($keep.Count -eq 1) {
+                Write-Host "Several platform packages found. Keeping $($keep[0].Name)."
+                $drop = @($mains | Where-Object Name -ne $keep[0].Name | ForEach-Object FullName)
+                $items = @($items | Where-Object FullName -notin $drop)
+            }
+        }
         $licenses = @($items | Where-Object Name -like '*_License.xml')
         $licenseHash = $null
         if (!$SkipLicense) {

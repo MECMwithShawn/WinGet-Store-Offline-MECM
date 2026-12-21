@@ -4,6 +4,11 @@ All notable changes to the WinGet Store Offline MECM toolkit. It grew out of the
 
 ---
 
+## v1.0.1
+
+- `Download-StoreApp.ps1`: apps that ship only a Universal package, such as Microsoft Journal, no longer fail with `0x8A150082` ("No applicable Microsoft Store package found"). The script no longer filters by platform. If an app has several platform packages, it keeps the desktop one, or else the Universal one.
+- README: the standalone Journal command no longer uses `--platform Windows.Desktop`, which excluded Journal.
+
 ## v1.0
 
 The connected download now uses WinGet (`winget download` from the msstore source) instead of the anonymous FE3 client shown in the v2 videos. It needs WinGet 1.8+ and a Microsoft Entra account with the Global Administrator, User Administrator or License Administrator role.

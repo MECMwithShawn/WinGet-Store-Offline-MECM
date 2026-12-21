@@ -35,6 +35,7 @@ function winget {
     $dir = $args[[array]::IndexOf($args,'--download-directory')+1]
     $null = [IO.Directory]::CreateDirectory((Join-Path $dir 'Dependencies'))
     if ($mode -eq 'failed') { $global:LASTEXITCODE=1; return }
+    if ($args -contains '--platform') { throw 'A platform filter hides Universal-only apps' }
     if ($args -notcontains '--skip-license' -and $mode -ne 'missingLicense') {
         $xmlName = if ($mode -eq 'wrongLicense') { 'AAAAAAAAAAAA' } else { '9N318R854RHH' }
         [IO.File]::WriteAllText((Join-Path $dir "$($xmlName)_License.xml"),'<license/>')
@@ -44,6 +45,10 @@ function winget {
     }
     if ($mode -ne 'missingApp') {
         New-TestPackage "$dir/Journal.msix" Example.App false '<PackageDependency Name="Example.Library" Publisher="CN=Fixture" MinVersion="1.0.0.0"/>'
+    }
+    if ($mode -eq 'platforms') {
+        [IO.File]::Move("$dir/Journal.msix","$dir/App_1.0_Desktop_X64.msix")
+        New-TestPackage "$dir/App_1.0_Universal_X64.msix" Example.App false ''
     }
     if ($mode -eq 'mixed') { New-TestPackage "$dir/Another.msix" Second.App false '' }
     if ($mode -eq 'short') { [IO.File]::WriteAllText("$dir/Journal.msix",'abc') }
@@ -65,6 +70,11 @@ try {
     Assert-Rejected { & $publish -PackagePath $d } 'trusted -ManifestHash'
     Assert-Rejected { & $publish -PackagePath $temp -WhatIf } 'manifest-sha256.csv'
     Assert-Rejected { & "$root/Remove-MECMStoreApp.ps1" -All -RemoveStagedContent -WhatIf } 'Bulk staged cleanup'
+    $mode = 'platforms'
+    $u = & $download -Id $id -OutDir (Join-Path $temp 'platforms')
+    $names = @(Get-ChildItem -LiteralPath $u.Directory -Filter *.msix | ForEach-Object Name)
+    Assert-Check ($names.Count -eq 1 -and $names[0] -eq 'App_1.0_Desktop_X64.msix') 'Desktop package kept when an app has several platforms'
+    $mode = 'ok'
     foreach ($case in @(
         @('failed','WinGet download failed'), @('missingLicense','Expected one .*License'),
         @('wrongLicense','Expected one .*License'), @('missingApp','Expected one main'),

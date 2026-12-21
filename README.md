@@ -19,7 +19,7 @@ The following is the standalone Microsoft command for the Journal example. It il
 ```powershell
 winget --version
 winget search "Microsoft Journal" --source msstore
-winget download --id 9N318R854RHH --exact --source msstore --architecture x64 --platform Windows.Desktop --download-directory .\Journal
+winget download --id 9N318R854RHH --exact --source msstore --architecture x64 --download-directory .\Journal
 ```
 
 Review the agreements and sign in when prompted. To generate the offline license, Microsoft lists the Entra **License Administrator**, **User Administrator** or **Global Administrator** role. If the publisher disallows offline distribution, stop and ask about an enterprise installer. The toolkit does not retry through anonymous Windows Update requests.
