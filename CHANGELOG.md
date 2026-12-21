@@ -4,6 +4,16 @@ All notable changes to the WinGet Store Offline MECM toolkit. It grew out of the
 
 ---
 
+## v1.0.2
+
+- `Publish-MECMStoreApp.ps1`: a licensed app now counts as installed only if the install supplied its license. Before, a copy installed without the license was detected as Installed, so MECM never added the license. The install writes a record under `HKLM:\SOFTWARE\StoreAppsOffline\<PackageName>`, and detection checks it. The record shows that a license was supplied, not that it is valid.
+- Existing applications keep their old detection until you run the publisher again with `-UpdateExisting`. Clients that already have the app then need the install to run once more to write the record.
+- `Publish-MECMStoreApp.ps1`: copying to the content share retries when a file is briefly held open, and a cleanup problem no longer hides the original error.
+- `Publish-MECMStoreApp.ps1 -DistributeContent` no longer ends with an error about `ApplicationGroupName`. It distributes each application; the group has no content of its own.
+- `Publish-MECMStoreApp.ps1`: apps whose EXE has no icon, such as Microsoft Journal, now get the logo from their package instead of Windows' generic program icon.
+- `Publish-MECMStoreApp.ps1`: if a run stops after creating an application but before adding its deployment type, running it again finishes that application.
+- `Remove-StoreApp.ps1` clears the record when it removes the app.
+
 ## v1.0.1
 
 - `Download-StoreApp.ps1`: apps that ship only a Universal package, such as Microsoft Journal, no longer fail with `0x8A150082` ("No applicable Microsoft Store package found"). The script no longer filters by platform. If an app has several platform packages, it keeps the desktop one, or else the Universal one.

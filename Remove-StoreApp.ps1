@@ -245,5 +245,15 @@ if ($leftPkgs.Count -or $leftProv.Count -or $leftEol.Count -or $Problems.Count) 
     Exit-Script 1
 }
 
+# Clear the license record from Publish-MECMStoreApp.ps1, so a later unlicensed copy isn't detected as licensed.
+$licenseRecord = "HKLM:\SOFTWARE\StoreAppsOffline\$Name"
+if (Test-Path -LiteralPath $licenseRecord) {
+    try { Remove-Item -LiteralPath $licenseRecord -Recurse -Force -ErrorAction Stop }
+    catch {
+        Write-Output "FAILED: $Name was removed, but its license record was not: $($_.Exception.Message)"
+        Exit-Script 1
+    }
+}
+
 Write-Output "SUCCESS: $Name removed for all users and deprovisioned."
 Exit-Script 0

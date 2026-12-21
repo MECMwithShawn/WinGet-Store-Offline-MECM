@@ -66,6 +66,7 @@ try {
     Assert-Check ($release.Packages.Count -eq 2 -and $release.Packages[0].Identity.PackageName -eq 'Example.Library') 'Dependency ordered before app'
     $preview = & $publish -PackagePath $d -ManifestHash $r.ManifestHash -WhatIf *>&1 | Out-String
     Assert-Check ($preview -match 'Preview only' -and $preview -match 'LicensePath' -and $preview -notmatch 'successfully') 'Licensed preview'
+    Assert-Check (([regex]::Matches($preview,'LicenseSupplied -eq 1')).Count -eq 1 -and ([regex]::Matches($preview,'LicenseSupplied -Value 1')).Count -eq 1) 'Only the licensed app records and requires its license'
     Assert-Rejected { & $publish -PackagePath $d -ManifestHash ('0'*64) -WhatIf } 'Untrusted manifest'
     Assert-Rejected { & $publish -PackagePath $d } 'trusted -ManifestHash'
     Assert-Rejected { & $publish -PackagePath $temp -WhatIf } 'manifest-sha256.csv'
@@ -92,10 +93,22 @@ try {
     Assert-Check ($preview -match 'No offline license requested' -and $preview -notmatch 'LicensePath') 'Explicit package-only mode'
     $ast = [Management.Automation.Language.Parser]::ParseFile($publish,[ref]$null,[ref]$null)
     foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
-        if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent') {
+        if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent','Invoke-FileRetry','Get-FrameworkMinVersionDeploymentTypeSpec') {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
     }
+    # Run the generated detection script against a mocked client.
+    $spec = Get-FrameworkMinVersionDeploymentTypeSpec -AppName Example.App -PackageName Example.App -Version 1.2.3.4 -Architecture x64 -PackageFileName Journal.msix -ContentFolder x -LicenseFileName 9N318R854RHH_License.xml
+    $detect = [scriptblock]::Create($spec.DetectionScript)
+    function Get-AppxProvisionedPackage { [pscustomobject]@{PackageName='Example.App_1.2.3.4_x64__test';Version='1.2.3.4'} }
+    function Get-ItemProperty { $mockRecord }
+    $mockRecord = $null
+    Assert-Check (!(& $detect)) 'Unlicensed copy is not detected as installed'
+    $mockRecord = [pscustomobject]@{Version='1.0.0.0';LicenseSupplied=1}
+    Assert-Check (!(& $detect)) 'Older license record is not enough'
+    $mockRecord = [pscustomobject]@{Version='1.2.3.4';LicenseSupplied=1}
+    Assert-Check ((& $detect) -eq 'Installed') 'Licensed copy is detected as installed'
+    Remove-Item Function:Get-ItemProperty, Function:Get-AppxProvisionedPackage
     $pkg = $release.Packages[-1]
     Copy-VerifiedContent "$temp/stage" $pkg $null ''
     Copy-VerifiedContent "$temp/stage" $pkg $null ''
@@ -140,6 +153,7 @@ try {
         }
         function Get-CMDeploymentType {
             param($ApplicationName)
+            if ($ApplicationName -eq $unfinishedApp.Name) { return }
             [pscustomobject]@{Technology='Script';LocalizedDisplayName="$ApplicationName - Script (version or newer)"}
         }
         function Get-CMApplicationGroup {
@@ -148,11 +162,20 @@ try {
                 LocalizedDescription='[WindowsStoreOfflineToolkit:v3] example'
                 SDMPackageXML='<GroupItems><GroupItem Order="1"><ObjectId AuthoringScopeId="Scope" LogicalName="Library"/></GroupItem><GroupItem Order="2"><ObjectId AuthoringScopeId="Scope" LogicalName="App"/></GroupItem></GroupItems>'}
         }
-        function Start-CMContentDistribution { throw 'mock distribution failure' }
+        # Same parameters as the real cmdlet, so an unsupported one fails here too.
+        function Start-CMContentDistribution { [CmdletBinding()]param($ApplicationName,$DistributionPointName,$DistributionPointGroupName) if ($failDistribution) { throw 'mock distribution failure' } }
         $params = @{PackagePath=$d;ManifestHash=$r.ManifestHash;ContentShare=$share}
         & "$site/Test.ps1" @params
         Assert-Check ([IO.File]::Exists("$share/Example.App/v.1.2.3.4/Journal.msix")) 'Verified simulated MECM publication and order'
+        $failDistribution=$false
+        & "$site/Test.ps1" @params -DistributeContent
+        Assert-Check $true 'Content distribution uses supported parameters'
+        $failDistribution=$true
         Assert-Rejected { & "$site/Test.ps1" @params -DistributeContent } 'mock distribution failure'
+        $unfinishedApp = @{Name='Example.App'}
+        function Add-CMScriptDeploymentType { param($ApplicationName,$DeploymentTypeName,[Parameter(ValueFromRemainingArguments)]$Rest) $unfinishedApp.Added=$DeploymentTypeName; $unfinishedApp.Name=$null }
+        & "$site/Test.ps1" @params
+        Assert-Check ($unfinishedApp.Added -eq 'Example.App - Script (version or newer)') 'Half-created application is finished on the next run'
         # Exercise the exact file allowlist against the simulated publisher output.
         $remove = Get-Content "$root/Remove-MECMStoreApp.ps1" -Raw
         $remove = $remove.Replace('$connectedSite = Connect-MECM -SiteCode $SiteCode -SiteServer $SiteServer','$connectedSite = "TEST"')
