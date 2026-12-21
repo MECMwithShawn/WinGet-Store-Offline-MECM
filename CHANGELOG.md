@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to the WinGet Store Offline MECM toolkit. It grew out of the FE3 toolkit, whose release history (v2.0 to v2.3) is in [Windows-Store-Offline-Environments](https://github.com/MECMwithShawn/Windows-Store-Offline-Environments/blob/master/CHANGELOG.md).
+
+---
+
+## v1.0
+
+The connected download now uses WinGet (`winget download` from the msstore source) instead of the anonymous FE3 client shown in the v2 videos. It needs WinGet 1.8+ and a Microsoft Entra account with the Global Administrator, User Administrator or License Administrator role.
+
+### Download-StoreApp.ps1
+
+- Name searches show numbered Store matches ("Pick a number").
+- WinGet's agreement prompt shows before you answer.
+- Default output is `C:\StoreDownloads\<ProductID>-<arch>\<version>`. Temporary folders are short, and a long `-OutDir` stops early with a clear message. Long paths failed with `0x8A150008` when WinGet renamed downloaded files.
+- Downloading an app that is already present verifies and keeps the existing release instead of failing on the new license's hash. Use `-Force` to replace it.
+- The offline license is requested by default. `-WithLicense` still works; `-SkipLicense` downloads packages only.
+
+### Repository
+
+- First release in its own repository. The FE3-era SOP, deployment guide, lessons learned, IA review, video guides and diagrams stay with the FE3 toolkit in Windows-Store-Offline-Environments.
+
+### Compared with the FE3 toolkit
+
+- The connected computer now uses WinGet for packages, dependencies and the requested offline license. No anonymous fallback or automatic acceptance of agreements.
+- Keep the shared helper and manifest script with the toolkit. The publisher requires the download receipt, separately trusted manifest hash and an existing dedicated source directory.
+- Read declared package dependencies, verify group order, block ambiguous applications and downgrades, and require explicit conversion of native deployment types.
+- Retain previous downloads on failure and check file hashes during staging. No share creation or permission changes.
+- Block bulk file removal and propagate inventory, verification and distribution errors.
+
+### Offline Store licenses
+
+- `Download-StoreApp.ps1` saves the app's offline Store license
+  (`<ProductId>_License.xml`) with `winget download -s msstore`.
+- `Publish-MECMStoreApp.ps1`: when a `*_License.xml` is in the package folder, the
+  main app gets the script deployment type (`Add-AppxProvisionedPackage
+  -LicensePath`, "this version or newer" detection) instead of the native AppX
+  type, and the license is staged to the content share. Rerunning on an existing
+  app at the same version converts it. With no license the run warns, and the
+  summary has a `StoreLicense` column.
+- Fixes Microsoft Journal failing to launch offline with `0x803FB017`. Tested on a
+  disconnected Windows 11 client through MECM. Devices that already have the
+  unlicensed copy still detect it as installed: remove it there first.
+- Only the primary app gets the license; the summary shows `NOT APPLIED` when a
+  license was found but the app kept its old deployment type (version mismatch
+  without `-UpdateExisting`).
+
+### Fixes
+
+- `-DistributeContent` no longer errors when content is already on the
+  distribution point. Applications whose deployment type changed in the run get
+  `Update-CMDistributionPoint` instead.
