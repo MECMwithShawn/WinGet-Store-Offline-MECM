@@ -31,7 +31,10 @@ function New-CMApplicationGroup { [CmdletBinding()]param($Name,$AddApplication,$
     $xml = "<GroupItems>$(foreach ($m in $AddApplication) { $i++; "<GroupItem Order='$i'><ObjectId AuthoringScopeId='Scope' LogicalName='$(($mecm.Apps[$m].ModelName -split '/')[1])'/></GroupItem>" })</GroupItems>"
     $mecm.Groups[$Name] = [pscustomobject]@{LocalizedDisplayName=$Name;CI_ID=99;ModelName="Scope/Group$($mecm.Groups.Count)";LocalizedDescription=$Description;SDMPackageXML=$xml;OldNames=@()} }
 function Set-CMApplicationGroup { [CmdletBinding()]param($Name,$IconLocationFile) }
-function Start-CMContentDistribution { [CmdletBinding()]param($ApplicationName,$DistributionPointName,$DistributionPointGroupName) if ($ApplicationName -in $mecm.Sent) { throw 'Content has already been distributed' }; $mecm.Sent += $ApplicationName }
+function Start-CMContentDistribution { [CmdletBinding()]param($ApplicationName,$DistributionPointName,$DistributionPointGroupName) $to = "$ApplicationName@$DistributionPointName$DistributionPointGroupName"; if ($to -in $mecm.Sent) { throw 'Content has already been distributed' }; $mecm.Sent += $to }
+# As on a real site: a distribution point is found by its full name only, and 'localhost' finds nothing.
+function Get-CMDistributionPoint { [CmdletBinding()]param([string]$SiteSystemServerName) foreach ($n in 'CM1.test','CM2.test') { if (!$SiteSystemServerName -or $n -eq $SiteSystemServerName) { [pscustomobject]@{NetworkOSPath="\\$n"} } } }
+function Get-CMDistributionPointGroup { [CmdletBinding()]param([string]$Name) if ('Pilot DPs' -like $Name) { [pscustomobject]@{Name='Pilot DPs'} } }
 function Update-CMDistributionPoint { [CmdletBinding()]param($ApplicationName,$DeploymentTypeName) $mecm.Resent += @($ApplicationName) }
 
 $share = "$temp/share2"; $null = [IO.Directory]::CreateDirectory($share)
@@ -47,7 +50,7 @@ Assert-Check ($mecm.Writes -eq 0 -and !@(Get-ChildItem $share).Count) 'and nothi
 $mecm.Apps.Clear()
 
 # 2. A new publish
-& "$site/Test.ps1" @p2 -AppGroupName 'New name' -DistributeContent 6>$null
+& "$site/Test.ps1" @p2 -AppGroupName 'New name' -DistributeContent -SiteServer CM1.test 6>$null
 $app = $mecm.Apps['Example.App']; $fw = $mecm.Apps[$lib]
 Assert-Check ($mecm.Groups['New name'] -and $app.Types[0].Minutes -eq 60 -and $fw.Types[0].Minutes -eq 30) 'Another group name works, and installs get 60 and 30 minutes'
 $files = (Get-ChildItem $app.Types[0].ContentLocation | Sort-Object Name).Name -join ' '
@@ -102,12 +105,12 @@ foreach ($a in $app,$fw) {
 }
 $before = $mecm.Writes; $text = & "$site/Test.ps1" @p2 -AppGroupName 'New name' *>&1 | Out-String
 Assert-Check ($mecm.Writes -eq $before -and $text -match 'published by an earlier release and stays as it is' -and $app.Types[0].ContentLocation -notlike '*.script') 'An application from v1.0.2 is left alone, with a hint'
-$mecm.Resent = @(); & "$site/Test.ps1" @p2 -AppGroupName 'New name' -UpdateExisting -DistributeContent 6>$null
+$mecm.Resent = @(); & "$site/Test.ps1" @p2 -AppGroupName 'New name' -UpdateExisting -DistributeContent -SiteServer CM1.test 6>$null
 Assert-Check ($app.Types[0].ContentLocation -like '*.script' -and $app.Types[0].InstallCommand -match 'Install-StoreApp' -and $app.ModelName -eq 'Scope/App2' -and $mecm.Resent -contains 'Example.App' -and $mecm.Resent -contains $lib) 'With -UpdateExisting the same application gets the new install script, and its content is sent again'
 [IO.File]::AppendAllText("$($app.Types[0].ContentLocation)/Install-StoreApp.ps1",'# older')
 Assert-Rejected { & "$site/Test.ps1" @p2 -AppGroupName 'New name' 6>$null } 'differs from this toolkit release'
-$mecm.Resent = @(); & "$site/Test.ps1" @p2 -AppGroupName 'New name' -UpdateExisting -DistributeContent 6>$null
-Assert-Check (($mecm.Resent -join ',') -eq 'Example.App') 'An older install script is replaced, and only that content is sent again'
+$mecm.Resent = @(); & "$site/Test.ps1" @p2 -AppGroupName 'New name' -UpdateExisting -DistributeContent -SiteServer CM1.test 6>$null
+Assert-Check ($mecm.Resent -contains 'Example.App' -and !((Get-Content "$($app.Types[0].ContentLocation)/Install-StoreApp.ps1" -Raw) -match '# older')) 'An older install script is replaced, and that content is sent again'
 
 # 5. Targeted cleanup knows the two extra files
 # [string], as in the real cmdlets: a list of names is refused.

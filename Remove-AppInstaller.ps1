@@ -15,7 +15,8 @@
       3. Removes every registered / staged copy (bundle first, then main).
       4. Deletes the EndOfLife markers again, so App Installer can be
          reinstalled later.
-      5. Verifies nothing is left and reports.
+      5. Verifies nothing is left, clears the license record of Install-StoreApp.ps1,
+         and reports.
 
     If the device is still targeted by a Required MECM deployment of App
     Installer, MECM reinstalls it at the next application evaluation. Remove the
@@ -52,6 +53,19 @@ function Get-AppInstallerPackages {
     return $all
 }
 
+function Clear-LicenseRecord {
+    # Install-StoreApp.ps1 records the license it supplied. Without the app, a leftover record would make a later
+    # unlicensed copy count as licensed.
+    $licenseRecord = "HKLM:\SOFTWARE\StoreAppsOffline\$AppName"
+    if (!(Test-Path -LiteralPath $licenseRecord)) { return }
+    try { Remove-Item -LiteralPath $licenseRecord -Recurse -Force -ErrorAction Stop }
+    catch {
+        Write-Output "FAILED: App Installer (winget) is gone, but its license record is not: $($_.Exception.Message)"
+        Exit-Script 1
+    }
+    Write-Output 'Cleared the license record of App Installer.'
+}
+
 function Get-Hresult {
     param($ErrorRecord)
     $m = [regex]::Match([string]$ErrorRecord.Exception.Message, '0x[0-9A-Fa-f]{8}')
@@ -67,6 +81,7 @@ try {
     $prov  = @(Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq $AppName })
 
     if ($found.Count -eq 0 -and $prov.Count -eq 0) {
+        Clear-LicenseRecord
         Write-Output 'SUCCESS: App Installer (winget) is not present. Nothing to remove.'
         Exit-Script 0
     }
@@ -169,5 +184,6 @@ if ($leftPkgs.Count -or $leftProv.Count -or $leftEol.Count -or $Problems.Count) 
     Exit-Script 1
 }
 
+Clear-LicenseRecord
 Write-Output 'SUCCESS: App Installer (winget) removed for all users and deprovisioned.'
 Exit-Script 0

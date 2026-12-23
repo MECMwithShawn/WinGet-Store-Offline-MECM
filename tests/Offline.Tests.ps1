@@ -93,7 +93,7 @@ try {
     Assert-Check ($preview -match 'No offline license requested' -and $preview -notmatch 'LicensePath') 'Explicit package-only mode'
     $ast = [Management.Automation.Language.Parser]::ParseFile($publish,[ref]$null,[ref]$null)
     foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
-        if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent','Invoke-FileRetry','Get-FrameworkMinVersionDeploymentTypeSpec','Clear-StoreZone','Get-ContentSources') {
+        if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent','Invoke-FileRetry','Get-FrameworkMinVersionDeploymentTypeSpec','Clear-StoreZone','Get-ContentSources','Get-DeviceArch') {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
     }
@@ -116,7 +116,7 @@ try {
     $null = Copy-VerifiedContent "$temp/stage" $pkg $null ''
     [IO.File]::WriteAllBytes("$temp/stage/Journal.msix",[byte[]]::new($pkg.File.Length))
     Assert-Rejected { Copy-VerifiedContent "$temp/stage" $pkg $null '' } 'Staged SHA-256 mismatch'
-    $mockApp = [pscustomobject]@{LocalizedDisplayName='Example.App';CI_ID=7;ModelName='Scope/Test';SoftwareVersion='2.0.0.0';LocalizedDescription='Other tool'}
+    $mockApp = [pscustomobject]@{LocalizedDisplayName='Example.App';CI_ID=7;ModelName='Scope/Test';SoftwareVersion='2.0.0.0';LocalizedDescription='Other tool';SDMPackageXML='<App/>'}
     Assert-Rejected { Get-ManagedObject 'Example.App' } 'unmarked'
     $mockApp.LocalizedDescription='[WindowsStoreOfflineToolkit:v3] package'
     $UpdateExisting=$true
@@ -166,7 +166,11 @@ try {
         }
         # Same parameters as the real cmdlet, so an unsupported one fails here too.
         function Start-CMContentDistribution { [CmdletBinding()]param($ApplicationName,$DistributionPointName,$DistributionPointGroupName) if ($failDistribution) { throw 'mock distribution failure' } }
+        function Get-CMDistributionPoint { [CmdletBinding()]param($SiteSystemServerName) [pscustomobject]@{NetworkOSPath='\\localhost'} }
         $params = @{PackagePath=$d;ManifestHash=$r.ManifestHash;ContentShare=$share}
+        # The folders of an earlier release. The publisher checks them and never creates them.
+        $null = Copy-VerifiedContent "$share/_Frameworks/Example.Library/v.1.2.3.4.x64" $release.Packages[0] $null ''
+        $null = Copy-VerifiedContent "$share/Example.App/v.1.2.3.4" $release.Packages[-1] $release.License $release.Receipt.LicenseHash
         & "$site/Test.ps1" @params
         Assert-Check ([IO.File]::Exists("$share/Example.App/v.1.2.3.4/Journal.msix")) 'Verified simulated MECM publication and order'
         $failDistribution=$false
@@ -216,7 +220,10 @@ try {
         Assert-Check (![IO.Directory]::Exists($sourcePath) -and [IO.Directory]::Exists($unrelated) -and
             [IO.Directory]::Exists("$share/_Frameworks")) 'Scoped cleanup preserves unrelated folders and frameworks'
     }
-    if ($IsLinux) { . "$PSScriptRoot/Publisher.ps1" }
+    if ($IsLinux) {
+        . "$PSScriptRoot/Publisher.ps1"
+        . "$PSScriptRoot/Scenarios.ps1"
+    }
     [IO.File]::WriteAllText("$d/9N318R854RHH_License.xml",'<changed/>')
     Assert-Rejected { Test-StoreRelease $d x64 $r.ManifestHash } 'Package verification failed'
     Write-Host "$script:count offline checks passed."

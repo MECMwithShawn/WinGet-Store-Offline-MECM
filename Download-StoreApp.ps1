@@ -146,7 +146,10 @@ function Save-StoreRelease {
                 # Every download carries a freshly issued license, so the new manifest never matches an
                 # earlier one. Check the existing release against its own manifest and keep it.
                 $existingHash = Get-StoreHash (Join-Path $dest 'manifest-sha256.csv')
-                $null = Test-StoreRelease $dest $Arch $existingHash
+                $existing = Test-StoreRelease $dest $Arch $existingHash
+                if ($existing.Receipt.LicenseRequested -eq [bool]$SkipLicense) {
+                    throw "$dest was downloaded $(if ($SkipLicense) { 'with' } else { 'without' }) a license. Use -Force to replace it with this new download, or another -OutDir to keep both."
+                }
                 Write-Host "Already downloaded and verified: $dest (kept). Use -Force to replace it with this new download."
                 Write-Host "Manifest SHA-256: $existingHash"
                 return [pscustomobject]@{Directory=$dest; ManifestHash=$existingHash}

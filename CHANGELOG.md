@@ -4,6 +4,38 @@ All notable changes to the WinGet Store Offline MECM toolkit. It grew out of the
 
 ---
 
+## v1.0.5
+
+Fixes from an independent review of v1.0.4.
+
+### Publish-MECMStoreApp.ps1
+
+- An app can be published when MECM already has a newer version of one of its frameworks. The newer framework stays as it is. Before, the publisher refused, and `-All` could stop after the first app.
+- If an application has its content at another path than `-ContentShare` gives, the publisher stops before any change and shows both paths. Before, it failed later, or created the old folder again without the install script.
+- `-DistributeContent` always updates content that was distributed before. Before, a change made by an earlier run was not sent.
+- `-DistributeContent` checks the distribution point or group first and lists what the site has. The default, `localhost`, is usually not the name of a distribution point.
+- A release for another architecture no longer replaces an application of the same name.
+- Different files in an existing content folder, such as a newer license, are reported before any change.
+- `-All` publishes only the newest version of each app, and names the folder it searches if it is missing.
+
+### Download-StoreApp.ps1
+
+- If the version is already there with a license and you ask for it without one, or the other way round, the script stops and points to `-Force`. Before, it returned the wrong one.
+
+### Remove-MECMStoreApp.ps1
+
+- An empty `-AppName` or `-FrameworkName` stops the script. Before, an empty `-AppName` opened the menu.
+- In the menu, Enter alone cancels. Before, it selected everything. Type `A` for that.
+- `-Force` now skips every prompt, so unattended runs work. Add `-Confirm` to be asked for each object.
+- The menu option for empty console folders works.
+- All piped names are used, not only the last one.
+
+### Client scripts and README
+
+- `Remove-StoreApp.ps1` clears the license record even when the app is already gone, and `Remove-AppInstaller.ps1` clears it too.
+- README: exit code `11` for a newer copy without a license record, where `-All` looks, and how to name a distribution point.
+- The tests now also cover several releases in one run, native applications, distribution and the client removal scripts.
+
 ## v1.0.4
 
 - `Remove-MECMStoreApp.ps1 -AppName` and `-FrameworkName` now select exact names. Before, they also selected everything that contained the name, such as a renamed copy "Old - Microsoft.Paint" for `Microsoft.Paint`. To select by pattern, use `*` or `?`. If nothing matches, the script lists similar names without selecting them.

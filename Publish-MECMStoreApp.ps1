@@ -21,6 +21,12 @@
 .PARAMETER ManifestHash
     Trusted SHA-256 of manifest-sha256.csv from the connected PC. Required for
     publication. For -All supply an array of approved hashes.
+.PARAMETER All
+    Publish every release below the StoreDownloads folder of the current directory. If an app is there in
+    several versions, only the newest one is published.
+.PARAMETER DistributeContent
+    Send the content to the group in -DPGroupName, or to the distribution point named by -SiteServer. Content
+    that was distributed before is updated.
 .PARAMETER ConvertDeploymentType
     Explicitly convert a single toolkit-owned native type to script detection.
     This does not authorize a version change. Use -UpdateExisting for upgrades.
@@ -831,12 +837,14 @@ function Clear-StoreZone {
 
 function Copy-VerifiedContent {
     # Returns $true when toolkit files in an existing folder were replaced, so the content has to be sent again.
-    param([string]$Folder,$Package,$License,[string]$LicenseHash,$ExtraFiles,[switch]$Refresh)
+    # With -CheckOnly it reports the same problems in an existing folder, and writes nothing.
+    param([string]$Folder,$Package,$License,[string]$LicenseHash,$ExtraFiles,[switch]$Refresh,[switch]$CheckOnly)
     # Package and license files are immutable. Never merge with a previous partial copy.
     $expected = @{$Package.Name = $Package.Hash}
     if ($License) { $expected[$License.Name] = $LicenseHash }
     $extra = @($ExtraFiles.Keys | Where-Object { $_ })
     $newFolder = ![IO.Directory]::Exists($Folder)
+    if ($newFolder -and $CheckOnly) { return }
     $path = $Folder
     if ($newFolder) {
         $path = "$Folder.pending-$([guid]::NewGuid().ToString('N'))"
@@ -854,13 +862,18 @@ function Copy-VerifiedContent {
         }
         foreach ($name in $expected.Keys) {
             $file = [IO.Path]::Combine($path,$name)
-            if ((Get-StoreHash $file) -ne $expected[$name]) { throw "Staged SHA-256 mismatch for $name" }
-            Clear-StoreZone $file
+            if (![IO.File]::Exists($file)) { throw "Missing $name in $path. Review the existing release." }
+            if ((Get-StoreHash $file) -ne $expected[$name]) {
+                throw "Staged SHA-256 mismatch for $name in $path. Publish the release it came from, or remove the application and that folder first."
+            }
+            if (!$CheckOnly) { Clear-StoreZone $file }
         }
         foreach ($name in $extra) {
             $file = [IO.Path]::Combine($path,$name)
+            if (![IO.File]::Exists($file)) { throw "Missing $name in $path. Review the existing release." }
             if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -ceq [Convert]::ToBase64String($ExtraFiles[$name])) { continue }
             if (!$Refresh) { throw "$name in $path differs from this toolkit release. Add -UpdateExisting to replace it." }
+            if ($CheckOnly) { continue }
             Invoke-FileRetry { [IO.File]::WriteAllBytes($file,$ExtraFiles[$name]) } "Writing $name"
             $replaced = $true
         }
@@ -872,7 +885,7 @@ function Copy-VerifiedContent {
             catch { Write-Warning "Remove this folder yourself: $path" }
         }
     }
-    $replaced
+    if (!$CheckOnly) { $replaced }
 }
 
 function Get-ContentSources {
@@ -880,14 +893,33 @@ function Get-ContentSources {
     @(([xml]$Application.SDMPackageXML).SelectNodes("//*[local-name()='Location']") | ForEach-Object { $_.InnerText.TrimEnd('\') } | Select-Object -Unique)
 }
 
+function Get-DeviceArch {
+    # The architecture an application was published for, or nothing when it can't be told. A bundle is 'neutral',
+    # so earlier releases only recorded it in StoreApp.json, with the frameworks the app needs.
+    param($Application)
+    $text = "$($Application.LocalizedDescription) $($Application.Description)"
+    if ($text -match 'Store Package \([a-z0-9]+\) for (x64|x86|arm64) devices' -or $text -match 'Store Package \((x64|x86|arm64)\)') { return $Matches[1] }
+    foreach ($source in Get-ContentSources $Application) {
+        $file = [IO.Path]::Combine($source,'StoreApp.json')
+        if ([IO.File]::Exists($file)) { return @(([IO.File]::ReadAllText($file) | ConvertFrom-Json).Requires | Where-Object { $_ } | ForEach-Object Architecture)[0] }
+    }
+}
+
 function Assert-AppChange {
     param($Application,$Package,[string]$Name,[bool]$ScriptType)
     if (!$Application) { return }
+    if (!$Package.IsFramework) {
+        $deviceArch = Get-DeviceArch $Application
+        if ($deviceArch -and $deviceArch -ne $Arch) {
+            throw "$Name is already published for $deviceArch devices, and an $Arch release would replace it. MECM can hold only one of them under this name."
+        }
+    }
     if (!$Application.SoftwareVersion) { throw "Missing MECM version for $Name" }
     $published = [version]$Application.SoftwareVersion
     $requested = [version]$Package.Identity.Version
     if (!$published -or $published -gt $requested) { throw "Refusing downgrade or unknown version for $Name" }
-    if ($published -lt $requested -and !$UpdateExisting) { throw "Upgrade of $Name requires -UpdateExisting." }
+    # A framework this run has just created can be raised by a later release in the same run.
+    if ($published -lt $requested -and !$UpdateExisting -and $createdNow -notcontains $Name) { throw "Upgrade of $Name requires -UpdateExisting." }
     $types = @(Get-CMDeploymentType -ApplicationName $Name -ErrorAction Stop)
     # An earlier run stopped between creating this application and its deployment type.
     if (!$types.Count -and $published -eq $requested) { return }
@@ -910,6 +942,7 @@ if ($PackagePath) {
     $selected = @((Get-Item -LiteralPath $PackagePath -ErrorAction Stop))
 } else {
     $root = Join-Path $PWD 'StoreDownloads'
+    if (!(Test-Path -LiteralPath $root)) { throw "There is no folder $root. Run this from the folder that holds StoreDownloads, or give one release with -PackagePath." }
     $selected = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object Name -match '^[a-z0-9]{12,14}-(x64|x86|arm64)$' |
         ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory | Where-Object Name -match '^\d+\.\d+\.\d+\.\d+$' })
     if (!$All -and $selected.Count -gt 1) {
@@ -928,11 +961,30 @@ if (!$WhatIfPreference -and (!$ContentShare -or $ContentShare -notmatch '^\\\\[^
 if ($ContentShare -and !$WhatIfPreference -and ![IO.Directory]::Exists($ContentShare)) {
     throw 'Content share unavailable. Have the administrator provision and authorize the folder first.'
 }
-$releases = foreach ($folder in $selected) {
+$releases = @(foreach ($folder in $selected) {
     $hash = Get-StoreHash (Join-Path $folder.FullName 'manifest-sha256.csv')
     if ($ManifestHash -and $ManifestHash -notcontains $hash) { throw "Untrusted manifest in $($folder.FullName)" }
     Test-StoreRelease $folder.FullName $Arch $hash
+})
+# An application holds one version. Of several releases of the same app, publish only the newest.
+$newest = @{}
+foreach ($release in $releases) {
+    $id = $release.Packages[-1].Identity
+    if (!$newest[$id.PackageName] -or [version]$id.Version -gt [version]$newest[$id.PackageName].Version) { $newest[$id.PackageName] = $id }
 }
+$releases = @(foreach ($release in $releases) {
+    $id = $release.Packages[-1].Identity
+    if ([object]::ReferenceEquals($id,$newest[$id.PackageName])) { $release }
+    else { Write-Warning "Skipping $($id.PackageName) $($id.Version): this run also has $($newest[$id.PackageName].Version)." }
+})
+# Releases can share a framework. The same version has to be the same file.
+$shared = @{}
+foreach ($pkg in $releases.Packages) {
+    $key = "$($pkg.Identity.PackageName) $($pkg.Identity.Version) $($pkg.Identity.Architecture)"
+    if ($shared[$key] -and $shared[$key] -ne $pkg.Hash) { throw "The selected releases hold different files for $key. Review the downloads." }
+    $shared[$key] = $pkg.Hash
+}
+$createdNow = @()
 function New-PublishPlan {
     # Works out what one release needs. Reads MECM, changes nothing, and collects every problem.
     param($Release,[switch]$Quiet)
@@ -963,30 +1015,48 @@ function New-PublishPlan {
         }
         $existing = $null
         $older = $false
+        $reuse = $false
         if (!$WhatIfPreference) {
             try {
                 $existing = Get-ManagedObject $name
-                Assert-AppChange $existing $pkg $name $useScript
-                if ($existing -and $spec -and !$UpdateExisting -and [version]$existing.SoftwareVersion -eq [version]$id.Version) {
-                    $types = @(Get-CMDeploymentType -ApplicationName $name -ErrorAction Stop)
-                    $sources = @(Get-ContentSources $existing)
-                    if ($types.Count -eq 1 -and $types[0].Technology -ne 'Windows8App' -and $sources -notcontains $location) {
-                        if ($sources.Count -ne 1) { throw "Review the content location of $name manually." }
-                        $older = $true
-                        $location = $sources[0]
-                        if (!$Quiet) { Write-Warning "$name was published by an earlier release and stays as it is. Add -UpdateExisting to give it the new install script, log and longer run time." }
+                $types = @(if ($existing) { Get-CMDeploymentType -ApplicationName $name -ErrorAction Stop })
+                if ($existing.SoftwareVersion -and $pkg.IsFramework -and [version]$existing.SoftwareVersion -gt [version]$id.Version) {
+                    # Another app brought a newer copy of this framework. It serves this app too.
+                    if ($types.Count -ne 1 -or ($types[0].Technology -ne 'Windows8App' -and $types[0].LocalizedDisplayName -ne "$name - Script (version or newer)")) {
+                        throw "Review the deployment types for $name manually."
                     }
+                    $reuse = $true
+                } else {
+                    Assert-AppChange $existing $pkg $name $useScript
+                    $same = $existing -and [version]$existing.SoftwareVersion -eq [version]$id.Version
+                    if ($same -and $types.Count -eq 1 -and ($types[0].Technology -eq 'Windows8App') -eq !$useScript -and (!$useScript -or !$UpdateExisting)) {
+                        $sources = @(Get-ContentSources $existing)
+                        if ($sources -notcontains $location) {
+                            if ($sources.Count -ne 1) { throw "Review the content location of $name manually." }
+                            # Only v1.0.2 and earlier made script types without a '.script' folder.
+                            if (!$useScript -or $sources[0] -like '*.script') {
+                                throw "$name has its content in $($sources[0]), but this run would use $location. Write -ContentShare the way it was before$(if ($useScript) { ', or add -UpdateExisting to change the location' })."
+                            }
+                            if (![IO.Directory]::Exists($sources[0])) { throw "The content folder of $name is gone: $($sources[0]). Restore it, or add -UpdateExisting to publish the content again." }
+                            $older = $true
+                            $location = $sources[0]
+                            if (!$Quiet) { Write-Warning "$name was published by an earlier release and stays as it is. Add -UpdateExisting to give it the new install script, log and longer run time." }
+                        }
+                    }
+                    if (!$Quiet) { Copy-VerifiedContent $location $pkg $license $Release.Receipt.LicenseHash $(if ($spec -and !$older) { $spec.ExtraFiles }) -Refresh:$UpdateExisting -CheckOnly }
                 }
             } catch { $problems += $_.Exception.Message }
         }
-        if (!$Quiet) {
+        if ($reuse) {
+            if ($Quiet) { Write-Host "  $name stays at $($existing.SoftwareVersion), which is newer than the $($id.Version) in this release." }
+        } elseif (!$Quiet) {
             Write-Host "  $name $($id.Version) -> $location"
             if ($WhatIfPreference -and $spec) {
                 Write-Host $spec.InstallCommand
                 Write-Host $spec.DetectionScript
             }
         }
-        [pscustomobject]@{Name=$name; Package=$pkg; App=$existing; Spec=$spec; Location=$location; Older=$older
+        [pscustomobject]@{Name=$name; Package=$pkg; App=$existing; Spec=$spec; Location=$location; Older=$older; Reuse=$reuse
             Folders=$folders; License=$license; Path=[IO.Path]::Combine($location,$pkg.Name)}
     }
     $group = $null
@@ -1013,7 +1083,16 @@ try {
         $SiteCode = (Get-Location).Drive.Name
     }
     # Check every release before the first change.
-    $problems = @(foreach ($release in $releases) { (New-PublishPlan $release).Problems }) | Where-Object { $_ } | Select-Object -Unique
+    $problems = @(foreach ($release in $releases) { (New-PublishPlan $release).Problems })
+    if ($DistributeContent -and !$WhatIfPreference) {
+        if ($DPGroupName) {
+            if (!@(Get-CMDistributionPointGroup -Name $DPGroupName -ErrorAction Stop | Where-Object Name -eq $DPGroupName).Count) { $problems += "There is no distribution point group named '$DPGroupName'." }
+        } elseif (!@(Get-CMDistributionPoint -SiteSystemServerName $SiteServer -ErrorAction Stop | Where-Object { $_ }).Count) {
+            $servers = @(Get-CMDistributionPoint -ErrorAction Stop | Where-Object { $_ } | ForEach-Object { ([string]$_.NetworkOSPath).Trim('\') }) -join ', '
+            $problems += "There is no distribution point named '$SiteServer'. Use -DPGroupName, or give the full server name in -SiteServer. This site has: $servers."
+        }
+    }
+    $problems = $problems | Where-Object { $_ } | Select-Object -Unique
     if ($problems) { throw "Nothing was changed.`n  $(@($problems) -join "`n  ")" }
     if ($WhatIfPreference) { Write-Host 'Preview only. No MECM, content or permission changes.'; return }
     foreach ($release in $releases) {
@@ -1025,6 +1104,7 @@ try {
         $models = @()
         $changed = @()
         foreach ($p in $plans) {
+            if ($p.Reuse) { continue }
             $extra = if ($p.Spec -and !$p.Older) { $p.Spec.ExtraFiles }
             if (Copy-VerifiedContent $p.Location $p.Package $p.License $release.Receipt.LicenseHash $extra -Refresh:$UpdateExisting) { $changed += $p.Name }
         }
@@ -1034,10 +1114,12 @@ try {
             $id = $p.Package.Identity
             $old = Get-ManagedObject $name
             if ($old.ModelName -ne $p.App.ModelName -or $old.CI_ID -ne $p.App.CI_ID) { throw "MECM identity changed for $name" }
+            if ($p.Reuse) { $models += $old.ModelName; continue }
             $new = !$old
             if ($new) {
                 $kind = if ($p.Package.IsFramework) { '[Framework]' } else { '[Application]' }
-                $null = New-CMApplication -Name $name -Publisher $id.Publisher -SoftwareVersion $id.Version -Description "[WindowsStoreOfflineToolkit:v3] $kind Offline Windows Store Package ($($id.Architecture))" -ErrorAction Stop
+                $null = New-CMApplication -Name $name -Publisher $id.Publisher -SoftwareVersion $id.Version -Description "[WindowsStoreOfflineToolkit:v3] $kind Offline Windows Store Package ($($id.Architecture)) for $Arch devices" -ErrorAction Stop
+                $createdNow += $name
                 $old = Get-ManagedObject $name
                 if (!$old) { throw "Could not verify creation of $name." }
             } else {
@@ -1107,17 +1189,21 @@ try {
         if ($DistributeContent) {
             $target = if ($DPGroupName) { @{DistributionPointGroupName=$DPGroupName} } else { @{DistributionPointName=$SiteServer} }
             foreach ($name in $names) {
+                # Content that is new here can still be old on another distribution point.
+                $update = $changed -contains $name -and $createdNow -notcontains $name
                 try { Start-CMContentDistribution -ApplicationName $name @target -ErrorAction Stop }
                 catch {
                     if ($_.Exception.Message -notmatch 'already been distributed') { throw }
-                    if ($changed -contains $name) {
-                        $dt = Get-CMDeploymentType -ApplicationName $name -ErrorAction Stop
-                        Update-CMDistributionPoint -ApplicationName $name -DeploymentTypeName $dt.LocalizedDisplayName -ErrorAction Stop
-                    }
+                    # An earlier run may have changed the content without sending it, so always update.
+                    $update = $true
+                }
+                if ($update) {
+                    $dt = Get-CMDeploymentType -ApplicationName $name -ErrorAction Stop
+                    Update-CMDistributionPoint -ApplicationName $name -DeploymentTypeName $dt.LocalizedDisplayName -ErrorAction Stop
                 }
             }
             # The group has no content of its own. Its applications carry it.
             Write-Host 'Distribution requested or already configured. Verify Content Status before deployment.'
-        } elseif ($changed.Count) { Write-Warning 'Content changed. Update distribution points before deployment.' }
+        } elseif ($changed.Count) { Write-Warning 'Content changed. Update the distribution points before deployment, or run this again with -DistributeContent.' }
     }
 } finally { Pop-Location }

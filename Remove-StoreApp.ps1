@@ -85,6 +85,19 @@ function Get-Hresult {
     return ('0x{0:X8}' -f $ErrorRecord.Exception.HResult)
 }
 
+function Clear-LicenseRecord {
+    # Install-StoreApp.ps1 records the license it supplied. Without the app, a leftover record would make a later
+    # unlicensed copy count as licensed.
+    $licenseRecord = "HKLM:\SOFTWARE\StoreAppsOffline\$Name"
+    if (!(Test-Path -LiteralPath $licenseRecord)) { return }
+    try { Remove-Item -LiteralPath $licenseRecord -Recurse -Force -ErrorAction Stop }
+    catch {
+        Write-Output "FAILED: $Name is gone, but its license record is not: $($_.Exception.Message)"
+        Exit-Script 1
+    }
+    Write-Output "Cleared the license record of $Name."
+}
+
 function Stop-Refused {
     param([string]$Reason)
     Write-Output "REFUSED: $Reason Nothing was changed."
@@ -112,6 +125,7 @@ try {
     }
 
     if ($found.Count -eq 0 -and $prov.Count -eq 0) {
+        Clear-LicenseRecord
         Write-Output "SUCCESS: $Name is not present. Nothing to remove."
         Exit-Script 0
     }
@@ -245,15 +259,6 @@ if ($leftPkgs.Count -or $leftProv.Count -or $leftEol.Count -or $Problems.Count) 
     Exit-Script 1
 }
 
-# Clear the license record from Publish-MECMStoreApp.ps1, so a later unlicensed copy isn't detected as licensed.
-$licenseRecord = "HKLM:\SOFTWARE\StoreAppsOffline\$Name"
-if (Test-Path -LiteralPath $licenseRecord) {
-    try { Remove-Item -LiteralPath $licenseRecord -Recurse -Force -ErrorAction Stop }
-    catch {
-        Write-Output "FAILED: $Name was removed, but its license record was not: $($_.Exception.Message)"
-        Exit-Script 1
-    }
-}
-
+Clear-LicenseRecord
 Write-Output "SUCCESS: $Name removed for all users and deprovisioned."
 Exit-Script 0

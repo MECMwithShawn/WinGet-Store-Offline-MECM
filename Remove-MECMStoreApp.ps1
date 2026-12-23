@@ -27,7 +27,7 @@
     One or more exact application names to remove (e.g. 'Microsoft.WindowsNotepad', 'Microsoft.WindowsTerminal').
     Groups that contain the application are removed with it. Use * or ? to select by pattern, for example
     '*Notepad*'. Preview a pattern with -WhatIf first.
-    If omitted and -All is not specified, an interactive menu is displayed.
+    If omitted and -All is not specified, an interactive menu is displayed. Names can also be piped in.
 
 .PARAMETER FrameworkName
     One or more exact framework names to remove, with or without the architecture, for example
@@ -64,7 +64,7 @@
     Switch to preserve console folder structures while removing applications and groups.
 
 .PARAMETER Force
-    Bypasses confirmation prompts before deleting objects.
+    Bypasses all confirmation prompts before deleting objects. Add -Confirm to be asked for each object.
 
 .PARAMETER WhatIf
     Previews actions without making changes in MECM or the file system.
@@ -116,6 +116,20 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# -Force stands for the approval. Without this, PowerShell would still ask about every object.
+if ($Force -and !$PSBoundParameters.ContainsKey('Confirm')) { $ConfirmPreference = 'None' }
+
+# Piped names arrive one by one, and the parameter only keeps the last. $input has them all.
+$piped = @($input)
+if ($piped.Count) { $AppName = [string[]]$piped }
+# An empty variable must not open the menu, or select anything else than what was meant.
+if (($MyInvocation.ExpectingInput -and !$piped.Count -and !$AppName -and !$FrameworkName -and !$All) -or
+    ($PSBoundParameters.ContainsKey('AppName') -and (!$AppName -or @($AppName | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count))) {
+    throw 'An application name is empty. Nothing was removed. Leave out -AppName to use the menu.'
+}
+if ($PSBoundParameters.ContainsKey('FrameworkName') -and (!$FrameworkName -or @($FrameworkName | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count)) {
+    throw 'A framework name is empty. Nothing was removed.'
+}
 
 Write-Host "==========================================================" -ForegroundColor Red
 Write-Host "     MECM Store App & Group Testing Cleanup Utility       " -ForegroundColor Red
@@ -375,6 +389,7 @@ foreach ($a in $allApps) {
 $selectedAppsToRemove = @()
 $selectedGroupsToRemove = @()
 $removeAllDiscovered = $All.IsPresent
+$foldersOnly = $false
 
 if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
     (-not $FrameworkName -or $FrameworkName.Count -eq 0)) {
@@ -386,6 +401,7 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
         }
         Write-Host "Proceeding to console folder cleanup..." -ForegroundColor Cyan
         # Skip interactive menu - no apps to select; fall through to folder cleanup below
+        $foldersOnly = $true
     } else {
         Write-Host "`nDiscovered MECM Store Items:" -ForegroundColor Yellow
         Write-Host "--- Application Groups ---" -ForegroundColor Cyan
@@ -411,10 +427,13 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
         Write-Host "  [F] Clean Empty Console Folders ONLY" -ForegroundColor Green
         Write-Host "  [1..N] Enter specific items (e.g. 'A1, FW1, G1'), or exact app or group names separated by commas"
 
-        $choice = Read-Host "`nEnter selection [A]"
-        $trimmed = $choice.Trim()
+        $choice = Read-Host "`nEnter selection (blank to cancel)"
+        $trimmed = "$choice".Trim()
 
-        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed -match '^(a|all)$') {
+        if (!$trimmed) {
+            Write-Host 'Nothing selected. Exiting.' -ForegroundColor Yellow
+            return
+        } elseif ($trimmed -match '^(a|all)$') {
             $selectedAppsToRemove = $discoveredStoreApps
             $selectedGroupsToRemove = $discoveredGroups
             $removeAllDiscovered = $true
@@ -422,6 +441,7 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
             $selectedGroupsToRemove = $discoveredGroups
         } elseif ($trimmed -match '^(f|folders)$') {
             # Folder cleanup only - nothing to add to selected lists
+            $foldersOnly = !$KeepFolders
         } else {
             # Names can hold spaces, so split at spaces only when everything between two commas is a number like A1.
             $parts = foreach ($part in ($trimmed -split ',')) {
@@ -610,12 +630,13 @@ if ($RemoveStagedContent) {
     foreach ($file in @($expected.Keys) + $toolkitFiles) { Write-Host "Staged file selected for deletion: $source\$file" }
 }
 
-if ($selectedGroupsToRemove.Count -eq 0 -and $selectedAppsToRemove.Count -eq 0) {
+if (!$foldersOnly -and $selectedGroupsToRemove.Count -eq 0 -and $selectedAppsToRemove.Count -eq 0) {
     Write-Host "`nNo items selected for removal. Exiting." -ForegroundColor Yellow
     return
 }
 
-if (-not $Force -and -not $WhatIfPreference) {
+# Empty folders are confirmed one by one below.
+if (-not $Force -and -not $WhatIfPreference -and !$foldersOnly) {
     if ([Console]::IsInputRedirected) {
         throw 'Interactive confirmation is required before removal. Rerun interactively, use -WhatIf to preview, or specify -Force for an approved unattended removal.'
     }
