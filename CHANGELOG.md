@@ -4,6 +4,12 @@ All notable changes to the WinGet Store Offline MECM toolkit. It grew out of the
 
 ---
 
+## v1.0.4
+
+- `Remove-MECMStoreApp.ps1 -AppName` and `-FrameworkName` now select exact names. Before, they also selected everything that contained the name, such as a renamed copy "Old - Microsoft.Paint" for `Microsoft.Paint`. To select by pattern, use `*` or `?`. If nothing matches, the script lists similar names without selecting them.
+- The interactive menu also selects exact names. Before, it split typed names at spaces, so a group name could select many other items. Separate names with commas.
+- Removing an application no longer fails with "Cannot convert 'System.String[]'". Before, the script stopped at the first application, after it had already removed the groups.
+
 ## v1.0.3
 
 - Frameworks and licensed apps are now installed by `Install-StoreApp.ps1` instead of a one-line command. It checks the package and its requirements first, writes a log to `C:\Windows\Logs\StoreAppsOffline`, and returns clear exit codes.

@@ -73,7 +73,7 @@ The preview checks the input and prints the local plan. It does not query the si
 - `Remove-MECMStoreApp.ps1 -All -RemoveStagedContent` is blocked. Targeted file cleanup requires a single exact main app, its verified release, the original share and confirmed removal. Shared frameworks and other release folders stay in place. Preview with `-WhatIf` first.
 
 - MECM keeps the old name of a renamed group reserved until that group is deleted. If the publisher needs such a name, it stops and names the group that holds it. Choose another name with `-AppGroupName`.
-- `Remove-MECMStoreApp.ps1 -All` also selects objects made by [the FE3 toolkit](https://github.com/MECMwithShawn/Windows-Store-Offline-Environments#readme), because both use the same marker. On a site with both, use `-AppName`.
+- `Remove-MECMStoreApp.ps1 -All` also selects objects made by [the FE3 toolkit](https://github.com/MECMwithShawn/Windows-Store-Offline-Environments#readme), because both use the same marker. On a site with both, use `-AppName` with the exact application name. Groups that contain the application are removed with it. Patterns need a `*`.
 
 ## On the clients
 

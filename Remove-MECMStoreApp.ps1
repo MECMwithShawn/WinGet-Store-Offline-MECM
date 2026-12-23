@@ -24,11 +24,14 @@
     or complete environment wipe with -All.
 
 .PARAMETER AppName
-    One or more application names or patterns to remove (e.g. 'Microsoft.WindowsNotepad', 'Microsoft.WindowsTerminal').
+    One or more exact application names to remove (e.g. 'Microsoft.WindowsNotepad', 'Microsoft.WindowsTerminal').
+    Groups that contain the application are removed with it. Use * or ? to select by pattern, for example
+    '*Notepad*'. Preview a pattern with -WhatIf first.
     If omitted and -All is not specified, an interactive menu is displayed.
 
 .PARAMETER FrameworkName
-    One or more framework names or patterns to remove. Shared frameworks are
+    One or more exact framework names to remove, with or without the architecture, for example
+    'Microsoft.UI.Xaml.2.8' or 'Microsoft.UI.Xaml.2.8 (x64)'. Use * or ? to select by pattern. Shared frameworks are
     blocked unless -RemoveSharedFrameworks is also specified.
 
 .PARAMETER All
@@ -322,6 +325,25 @@ function Get-AssociatedFrameworks {
     return @($associated | Sort-Object ModelName -Unique)
 }
 
+function Select-StoreItem {
+    # Exact names only. A name can be part of another one ('Microsoft.Paint' in 'Old - Microsoft.Paint'), so a
+    # pattern has to be asked for with * or ?.
+    param([object[]]$Items, [string]$Name, [string]$Kind)
+    $Name = $Name.Trim()
+    if (!$Name) { return }
+    $found = @($Items | Where-Object {
+        $full = [string]$_.LocalizedDisplayName
+        $short = if ($Kind -eq 'framework') { $full -replace ' \((x64|x86|arm64|arm|neutral)\)$' } else { $full }
+        if ($Name -match '[*?]') { $full -like $Name.Replace('[', '`[').Replace(']', '`]') } else { $full -eq $Name -or $short -eq $Name }
+    })
+    if (!$found.Count) {
+        Write-Warning "No toolkit $Kind named '$Name'."
+        $similar = @($Items | Where-Object { ([string]$_.LocalizedDisplayName).IndexOf($Name, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.LocalizedDisplayName })
+        if ($similar.Count) { Write-Host "  Similar names, not selected: $($similar -join '; ')" -ForegroundColor Yellow }
+    }
+    $found
+}
+
 $discoveredGroups = @($allGroups | Where-Object { Test-ToolkitOwnedApplicationGroup -ApplicationGroup $_ })
 
 # Classify only applications created by this toolkit
@@ -387,7 +409,7 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
         Write-Host "  [A] ALL Store Applications, Groups, Folders, and Frameworks" -ForegroundColor Red
         Write-Host "  [G] All Application Groups ONLY" -ForegroundColor Yellow
         Write-Host "  [F] Clean Empty Console Folders ONLY" -ForegroundColor Green
-        Write-Host "  [1..N] Enter specific items (e.g. 'A1, FW1, G1' or app names)"
+        Write-Host "  [1..N] Enter specific items (e.g. 'A1, FW1, G1'), or exact app or group names separated by commas"
 
         $choice = Read-Host "`nEnter selection [A]"
         $trimmed = $choice.Trim()
@@ -401,7 +423,10 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
         } elseif ($trimmed -match '^(f|folders)$') {
             # Folder cleanup only - nothing to add to selected lists
         } else {
-            $parts = $trimmed -split '[,\s]+'
+            # Names can hold spaces, so split at spaces only when everything between two commas is a number like A1.
+            $parts = foreach ($part in ($trimmed -split ',')) {
+                if ($part.Trim() -match '^((a|g|fw)\d+\s*)+$') { $part.Trim() -split '\s+' } elseif ($part.Trim()) { $part.Trim() }
+            }
             foreach ($p in $parts) {
                 if ($p -match '^fw(\d+)$') {
                     $idx = [int]$Matches[1] - 1
@@ -419,11 +444,9 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
                         $selectedAppsToRemove += $discoveredStoreApps[$idx]
                     }
                 } else {
-                    # Match by string name
-                    $matchedApp = $discoveredStoreApps | Where-Object { $_.LocalizedDisplayName -like "*$p*" }
-                    if ($matchedApp) { $selectedAppsToRemove += $matchedApp }
-                    $matchedGrp = $discoveredGroups | Where-Object { $_.LocalizedDisplayName -like "*$p*" }
-                    if ($matchedGrp) { $selectedGroupsToRemove += $matchedGrp }
+                    $picked = @(Select-StoreItem ($discoveredStoreApps + $discoveredGroups) $p 'application or group')
+                    $selectedAppsToRemove += @($picked | Where-Object { $discoveredStoreApps -contains $_ })
+                    $selectedGroupsToRemove += @($picked | Where-Object { $discoveredGroups -contains $_ })
                 }
             }
         }
@@ -432,15 +455,8 @@ if (-not $All -and (-not $AppName -or $AppName.Count -eq 0) -and
     $selectedAppsToRemove = $discoveredStoreApps
     $selectedGroupsToRemove = $discoveredGroups
 } else {
-    # Explicit app/framework patterns specified
-    foreach ($pattern in $AppName) {
-        $matchedApps = $discoveredStoreApps | Where-Object { $_.LocalizedDisplayName -like "*$pattern*" }
-        $selectedAppsToRemove += @($matchedApps | Where-Object { $_ })
-    }
-    foreach ($pattern in $FrameworkName) {
-        $matchedFrameworks = $discoveredFrameworks | Where-Object { $_.LocalizedDisplayName -like "*$pattern*" }
-        $selectedAppsToRemove += @($matchedFrameworks | Where-Object { $_ })
-    }
+    foreach ($name in $AppName) { $selectedAppsToRemove += @(Select-StoreItem $discoveredStoreApps $name 'application') }
+    foreach ($name in $FrameworkName) { $selectedAppsToRemove += @(Select-StoreItem $discoveredFrameworks $name 'framework') }
 }
 
 # De-duplicate
@@ -662,12 +678,13 @@ if ($selectedAppsToRemove.Count -gt 0) {
     }
 
     foreach ($app in $sortedApps) {
-        $appName = [string]$app.LocalizedDisplayName
-        Write-Host "  Processing Application: $appName" -ForegroundColor Cyan
+        # Not $appName: that is the -AppName parameter, a list, which the MECM cmdlets refuse as a name.
+        $targetName = [string]$app.LocalizedDisplayName
+        Write-Host "  Processing Application: $targetName" -ForegroundColor Cyan
 
         # Remove active deployments on app
         try {
-            $deployments = Get-CMApplicationDeployment -Name $appName -ErrorAction Stop
+            $deployments = Get-CMApplicationDeployment -Name $targetName -ErrorAction Stop
             if ($deployments) {
                 foreach ($dep in $deployments) {
                     if ($PSCmdlet.ShouldProcess($dep.AssignmentName, "Remove Application Deployment")) {
@@ -679,14 +696,14 @@ if ($selectedAppsToRemove.Count -gt 0) {
         } catch { throw }
 
         # Remove Application
-        if ($PSCmdlet.ShouldProcess($appName, "Delete Application from MECM")) {
+        if ($PSCmdlet.ShouldProcess($targetName, "Delete Application from MECM")) {
             try {
                 if (!$app.CI_ID) { throw 'Missing object ID.' }
                 Remove-CMApplication -InputObject $app -Force -ErrorAction Stop
                 if ($RemoveStagedContent) { $confirmedDeletion = $true }
-                Write-Host "    [DELETED] Application: $appName" -ForegroundColor Green
+                Write-Host "    [DELETED] Application: $targetName" -ForegroundColor Green
             } catch {
-                throw "    Could not delete Application '$appName': $($_.Exception.Message)"
+                throw "    Could not delete Application '$targetName': $($_.Exception.Message)"
             }
         }
     }

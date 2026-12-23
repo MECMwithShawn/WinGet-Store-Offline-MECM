@@ -110,8 +110,34 @@ $mecm.Resent = @(); & "$site/Test.ps1" @p2 -AppGroupName 'New name' -UpdateExist
 Assert-Check (($mecm.Resent -join ',') -eq 'Example.App') 'An older install script is replaced, and only that content is sent again'
 
 # 5. Targeted cleanup knows the two extra files
-function Get-CMApplicationDeployment {}
+# [string], as in the real cmdlets: a list of names is refused.
+function Get-CMApplicationDeployment { [CmdletBinding()]param([string]$Name) }
 function Remove-CMApplication { [CmdletBinding()]param($Name,$InputObject,$ModelName,$Id,[switch]$Force) $mecm.Apps.Remove('Example.App') }
 $mecm.Groups.Clear(); $source = $app.Types[0].ContentLocation
 & "$site/Cleanup.ps1" @p2 -AppName 'Example.App' -RemoveStagedContent -Force -KeepFolders -Confirm:$false *>$null
 Assert-Check (![IO.Directory]::Exists($source) -and [IO.Directory]::Exists($fw.Types[0].ContentLocation)) 'Cleanup removes the app folder with its script and keeps the framework'
+
+# 6. Cleanup selects exact names
+$mecm.Apps.Clear(); $mecm.Groups.Clear(); $mark='[WindowsStoreOfflineToolkit:v3]'
+foreach ($n in 'Example.App','Old - Example.App','Example.App.Extra') { $null = New-CMApplication -Name $n -SoftwareVersion 1.0.0.0 -Description "$mark [Application] x"; $null = New-CMApplicationGroup -Name "$n - Application Group" -AddApplication $n -Description "$mark x" }
+foreach ($n in 'Example.Library (x64)','Example.Library.Extra (x64)') { $null = New-CMApplication -Name $n -SoftwareVersion 1.0.0.0 -Description "$mark [Framework] x" }
+function Get-CMApplicationGroupDeployment { [CmdletBinding()]param([string]$Name) }
+function Remove-CMApplicationGroup { [CmdletBinding()]param($InputObject,[switch]$Force) $mecm.Groups.Remove($InputObject.LocalizedDisplayName) }
+function Remove-CMApplication { [CmdletBinding()]param($InputObject,[switch]$Force) $mecm.Apps.Remove($InputObject.LocalizedDisplayName) }
+function Read-Host { $mecm.Answer }
+function Get-Selection($Options) { $text = & "$site/Cleanup.ps1" @Options -KeepFolders -WhatIf *>&1 | Out-String; $script:cleanupText = $text; (@([regex]::Matches($text,'(?m)^\s+\[-\] (.+?)\s*$') | ForEach-Object { $_.Groups[1].Value }) | Sort-Object) -join '; ' }
+Assert-Check ((Get-Selection @{AppName='example.app'}) -eq 'Example.App; Example.App - Application Group') 'An application name selects only that application and its group'
+Assert-Check ((Get-Selection @{AppName='Old - Example.App'}) -eq 'Old - Example.App; Old - Example.App - Application Group') 'A name with spaces works'
+Assert-Check ((Get-Selection @{AppName='Example'}) -eq '' -and $cleanupText -match "No toolkit application named 'Example'" -and $cleanupText -match 'Similar names, not selected') 'Part of a name selects nothing and lists similar names'
+Assert-Check (((Get-Selection @{AppName='*Example.App'}) -split '; ').Count -eq 4) 'A pattern has to be asked for with *'
+Assert-Check ((Get-Selection @{FrameworkName='Example.Library'}) -eq 'Example.Library (x64)' -and (Get-Selection @{FrameworkName='Example.Library (x64)'}) -eq 'Example.Library (x64)') 'A framework name works with and without the architecture'
+$mecm.Answer = 'Old - Example.App - Application Group'
+Assert-Check ((Get-Selection @{}) -eq 'Old - Example.App - Application Group') 'Menu: a typed group name selects only that group'
+$mecm.Answer = 'A1 G2, Example.App.Extra'
+Assert-Check ((Get-Selection @{}) -eq 'Example.App; Example.App - Application Group; Example.App.Extra; Example.App.Extra - Application Group; Old - Example.App - Application Group') 'Menu: numbers and names together'
+$before = $mecm.Apps.Count
+& "$site/Cleanup.ps1" -AppName 'Example' -Force -KeepFolders -Confirm:$false *>$null
+Assert-Check ($mecm.Apps.Count -eq $before) 'Without a match nothing is removed'
+& "$site/Cleanup.ps1" -AppName 'Example.App' -Force -KeepFolders -Confirm:$false *>$null
+Assert-Check (($mecm.Apps.Keys -join '; ') -eq 'Old - Example.App; Example.App.Extra; Example.Library (x64); Example.Library.Extra (x64)' -and ($mecm.Groups.Keys -join '; ') -eq 'Old - Example.App - Application Group; Example.App.Extra - Application Group') 'Removing one application leaves every similar one'
+Remove-Item Function:Read-Host
