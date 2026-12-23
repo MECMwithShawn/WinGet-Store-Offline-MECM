@@ -571,16 +571,27 @@ if ($RemoveStagedContent) {
     $locations = @(([xml]$selectedAppsToRemove[0].SDMPackageXML).SelectNodes("//*[local-name()='Location']") |
         ForEach-Object { $_.InnerText.TrimEnd('\') })
     if ($release.License -and $locations -contains "$source.licensed") { $source = "$source.licensed" }
+    $toolkitFiles = @()
+    if ($locations -contains "$source.script") {
+        # Since v1.0.3 the folder of a script deployment type also holds the two files the publisher adds.
+        $source = "$source.script"
+        $toolkitFiles = 'Install-StoreApp.ps1','StoreApp.json'
+    }
     if ($locations -notcontains $source) { throw 'Could not establish ownership of the exact source directory.' }
     function Assert-SourceFiles {
         if ([IO.File]::GetAttributes($source) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked source folder.' }
-        if ([IO.Directory]::GetFileSystemEntries($source).Count -ne $expected.Count) { throw 'Unexpected source contents.' }
+        if ([IO.Directory]::GetFileSystemEntries($source).Count -ne ($expected.Count + $toolkitFiles.Count)) { throw 'Unexpected source contents.' }
+        if ($toolkitFiles) {
+            foreach ($file in $toolkitFiles) { if (![IO.File]::Exists([IO.Path]::Combine($source,$file))) { throw "Missing $file" } }
+            $config = [IO.File]::ReadAllText([IO.Path]::Combine($source,'StoreApp.json')) | ConvertFrom-Json
+            if ($config.Name -ne $main.Identity.PackageName -or $config.Version -ne $main.Identity.Version) { throw 'StoreApp.json belongs to another package.' }
+        }
         foreach ($file in $expected.Keys) {
             if ((Get-StoreHash ([IO.Path]::Combine($source,$file))) -ne $expected[$file]) { throw "Content changed for $file" }
         }
     }
     Assert-SourceFiles
-    foreach ($file in $expected.Keys) { Write-Host "Staged file selected for deletion: $source\$file" }
+    foreach ($file in @($expected.Keys) + $toolkitFiles) { Write-Host "Staged file selected for deletion: $source\$file" }
 }
 
 if ($selectedGroupsToRemove.Count -eq 0 -and $selectedAppsToRemove.Count -eq 0) {
@@ -780,7 +791,7 @@ if ($RemoveStagedContent -and !$WhatIfPreference) {
     }
     if ($PSCmdlet.ShouldProcess($source,'Delete only the listed verified application files')) {
         Assert-SourceFiles
-        foreach ($file in $expected.Keys) { [IO.File]::Delete([IO.Path]::Combine($source,$file)) }
+        foreach ($file in @($expected.Keys) + $toolkitFiles) { [IO.File]::Delete([IO.Path]::Combine($source,$file)) }
         [IO.Directory]::Delete($source,$false)
     }
 }

@@ -148,6 +148,7 @@ function Save-StoreRelease {
                 $existingHash = Get-StoreHash (Join-Path $dest 'manifest-sha256.csv')
                 $null = Test-StoreRelease $dest $Arch $existingHash
                 Write-Host "Already downloaded and verified: $dest (kept). Use -Force to replace it with this new download."
+                Write-Host "Manifest SHA-256: $existingHash"
                 return [pscustomobject]@{Directory=$dest; ManifestHash=$existingHash}
             }
             [IO.Directory]::Move($dest,$backup)
@@ -159,6 +160,7 @@ function Save-StoreRelease {
         }
         if ([IO.Directory]::Exists($backup)) { Write-Warning "Previous release retained for manual review at $backup" }
         Write-Host "Verified $($main.PackageName) $($main.Version) from $ProductId. Protect the manifest hash separately."
+        Write-Host "Manifest SHA-256: $hash"   # the table below cuts it off in a narrow window
         [pscustomobject]@{Directory=$dest; ManifestHash=$hash}
     } finally {
         if ([IO.Directory]::Exists($work)) { [IO.Directory]::Delete($work,$true) }

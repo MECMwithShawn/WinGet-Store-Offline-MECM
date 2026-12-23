@@ -38,7 +38,7 @@ Review the agreements and sign in when prompted. To generate the offline license
 
 ## Prepare a verified release
 
-Keep the repository together, including [StorePackage.ps1](StorePackage.ps1) and [PackageManifest.ps1](docs/video-guides/PackageManifest.ps1). Run from the toolkit directory.
+Keep the repository together, including [StorePackage.ps1](StorePackage.ps1), [Install-StoreApp.ps1](Install-StoreApp.ps1) and [PackageManifest.ps1](docs/video-guides/PackageManifest.ps1). Run from the toolkit directory.
 
 ```powershell
 $result = .\Download-StoreApp.ps1 -Id 9N318R854RHH -Arch x64
@@ -65,12 +65,22 @@ $publish = @{ PackagePath = $dir; ManifestHash = $trusted; ContentShare = $share
 .\Publish-MECMStoreApp.ps1 @publish
 ```
 
-The preview checks the input and prints the local plan. It does not query the site. A real run requires the Configuration Manager console and the trusted hash for each release. The publisher checks the existing application and group identities, versions and deployment types before staging. It compares file hashes even for same-size files and stops on a conflicting version folder. Read back the group in the console before deploying.
+The preview checks the input and prints the local plan. It does not query the site. A real run requires the Configuration Manager console and the trusted hash for each release. The publisher checks the existing application and group identities, versions and deployment types of every release before staging, and reports all problems together. Nothing is changed until they are solved. It compares file hashes even for same-size files and stops on a conflicting version folder. Read back the group in the console before deploying.
 
 - `-UpdateExisting` allows upgrades of toolkit-owned applications. Downgrades and unmarked name collisions stop the run. `-ConvertDeploymentType` separately authorizes conversion of a single native deployment type to the script type. Review affected deployments first.
 - `-All` processes the discovered version folders. Supply approved hashes as an array to `-ManifestHash`. Prefer an explicit version folder when several releases of the same product exist.
 - `-DistributeContent -DPGroupName 'Pilot DPs'` requests distribution. Verify **Monitoring → Distribution Status → Content Status** before deploying to a pilot collection. Confirm installation and launch using a clean offline profile.
 - `Remove-MECMStoreApp.ps1 -All -RemoveStagedContent` is blocked. Targeted file cleanup requires a single exact main app, its verified release, the original share and confirmed removal. Shared frameworks and other release folders stay in place. Preview with `-WhatIf` first.
+
+- MECM keeps the old name of a renamed group reserved until that group is deleted. If the publisher needs such a name, it stops and names the group that holds it. Choose another name with `-AppGroupName`.
+- `Remove-MECMStoreApp.ps1 -All` also selects objects made by [the FE3 toolkit](https://github.com/MECMwithShawn/Windows-Store-Offline-Environments#readme), because both use the same marker. On a site with both, use `-AppName`.
+
+## On the clients
+
+- **PowerShell execution policy.** Frameworks and licensed apps use an unsigned PowerShell detection script. In the client settings, set **Computer Agent → PowerShell execution policy** to **Bypass**. Otherwise detection can fail even though the app installed. If your policy requires signed scripts, sign the detection scripts instead.
+- **Log.** Frameworks and licensed apps are installed by [Install-StoreApp.ps1](Install-StoreApp.ps1), which writes `C:\Windows\Logs\StoreAppsOffline\<PackageName>.log` (frameworks add the architecture to the name). An app published without a license uses MECM's native Windows app type, so look in `AppEnforce.log` for it.
+- **Exit codes.** `0` means installed, or a newer copy is already there. `3010` means a restart is needed. The other codes are explained at the top of `Install-StoreApp.ps1`, and the log gives the reason in words.
+- **Applications published by v1.0.2 or earlier** stay as they are. Run the publisher again with `-UpdateExisting` to give them the install script, its log and the longer run time, then update the distribution points (or add `-DistributeContent`).
 
 ## Coming from the FE3 toolkit
 
@@ -84,6 +94,7 @@ For the manual console method, the full operating procedure (SOP) and lessons le
 |---|---|
 | [`Download-StoreApp.ps1`](Download-StoreApp.ps1) | Collects a signed release, dependencies and requested license using WinGet. |
 | [`Publish-MECMStoreApp.ps1`](Publish-MECMStoreApp.ps1) | Automates creating native MECM applications with "Provision for all users", stages content to UNC, and builds sequenced **Application Groups**. |
+| [`Install-StoreApp.ps1`](Install-StoreApp.ps1) | Runs on the client. The publisher copies it next to each framework and licensed app. Checks the package and its requirements, installs it for all users and writes a log. |
 | [`Remove-MECMStoreApp.ps1`](Remove-MECMStoreApp.ps1) | Cleanup utility for testing: removes toolkit-owned Application Groups, Applications, Console Folders, and optional staged UNC content. |
 | [`Remove-StoreApp.ps1`](Remove-StoreApp.ps1) | Client-side removal for **MECM Run Scripts**: removes one Store app (exact package name) for all users and deprovisions it. Refuses frameworks, Windows system packages, packages other apps depend on, and apps Windows flags NonRemovable unless `-ForceProtected Yes` is passed. |
 | [`Remove-AppInstaller.ps1`](Remove-AppInstaller.ps1) | Client-side forced removal of App Installer (winget) for **MECM Run Scripts**, for Windows builds that flag it NonRemovable. Uses an unsupported method - read the script header first. |
@@ -92,7 +103,7 @@ For the manual console method, the full operating procedure (SOP) and lessons le
 
 ## Offline tests
 
-Run `pwsh -NoProfile -File ./tests/Offline.Tests.ps1` with PowerShell 7. The tests use synthetic packages and mock WinGet. On Linux they also simulate an existing MECM group and a distribution error. No live site is needed.
+Run `pwsh -NoProfile -File ./tests/Offline.Tests.ps1` with PowerShell 7. The tests use synthetic packages and mock WinGet. On Linux they also simulate publishing to an MECM site and installing on a client. No live site is needed.
 
 ## Video companion guides
 

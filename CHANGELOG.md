@@ -4,6 +4,18 @@ All notable changes to the WinGet Store Offline MECM toolkit. It grew out of the
 
 ---
 
+## v1.0.3
+
+- Frameworks and licensed apps are now installed by `Install-StoreApp.ps1` instead of a one-line command. It checks the package and its requirements first, writes a log to `C:\Windows\Logs\StoreAppsOffline`, and returns clear exit codes.
+- If Windows already has a newer framework and refuses the older one, that now counts as installed. Before, the application group stopped there.
+- Installs may take longer: 60 minutes for apps and 30 for frameworks, instead of 15.
+- `Publish-MECMStoreApp.ps1` removes the "downloaded from the internet" mark from the staged copies after checking their hashes.
+- `Publish-MECMStoreApp.ps1` checks every release in MECM before it changes anything, and reports all problems together. It also finds a group name that MECM still reserves for a renamed group.
+- `Download-StoreApp.ps1` prints the full manifest SHA-256. The table cut it off in a narrow window.
+- `Remove-MECMStoreApp.ps1 -RemoveStagedContent` knows the new content folders, `v.<version>.script`.
+- Applications from v1.0.2 stay as they are until you run the publisher with `-UpdateExisting`.
+- README: client setting for unsigned detection scripts, logs and exit codes.
+
 ## v1.0.2
 
 - `Publish-MECMStoreApp.ps1`: a licensed app now counts as installed only if the install supplied its license. Before, a copy installed without the license was detected as Installed, so MECM never added the license. The install writes a record under `HKLM:\SOFTWARE\StoreAppsOffline\<PackageName>`, and detection checks it. The record shows that a license was supplied, not that it is valid.

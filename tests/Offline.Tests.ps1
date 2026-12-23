@@ -66,7 +66,7 @@ try {
     Assert-Check ($release.Packages.Count -eq 2 -and $release.Packages[0].Identity.PackageName -eq 'Example.Library') 'Dependency ordered before app'
     $preview = & $publish -PackagePath $d -ManifestHash $r.ManifestHash -WhatIf *>&1 | Out-String
     Assert-Check ($preview -match 'Preview only' -and $preview -match 'LicensePath' -and $preview -notmatch 'successfully') 'Licensed preview'
-    Assert-Check (([regex]::Matches($preview,'LicenseSupplied -eq 1')).Count -eq 1 -and ([regex]::Matches($preview,'LicenseSupplied -Value 1')).Count -eq 1) 'Only the licensed app records and requires its license'
+    Assert-Check (([regex]::Matches($preview,'LicenseSupplied -eq 1')).Count -eq 1 -and ([regex]::Matches($preview,'-LicensePath "\.\\9N318R854RHH_License\.xml"')).Count -eq 1 -and ([regex]::Matches($preview,'Install-StoreApp\.ps1 -SkipLicense')).Count -eq 1) 'Only the licensed app is installed with its license and requires the record'
     Assert-Rejected { & $publish -PackagePath $d -ManifestHash ('0'*64) -WhatIf } 'Untrusted manifest'
     Assert-Rejected { & $publish -PackagePath $d } 'trusted -ManifestHash'
     Assert-Rejected { & $publish -PackagePath $temp -WhatIf } 'manifest-sha256.csv'
@@ -93,12 +93,14 @@ try {
     Assert-Check ($preview -match 'No offline license requested' -and $preview -notmatch 'LicensePath') 'Explicit package-only mode'
     $ast = [Management.Automation.Language.Parser]::ParseFile($publish,[ref]$null,[ref]$null)
     foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
-        if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent','Invoke-FileRetry','Get-FrameworkMinVersionDeploymentTypeSpec') {
+        if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent','Invoke-FileRetry','Get-FrameworkMinVersionDeploymentTypeSpec','Clear-StoreZone','Get-ContentSources') {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
     }
     # Run the generated detection script against a mocked client.
-    $spec = Get-FrameworkMinVersionDeploymentTypeSpec -AppName Example.App -PackageName Example.App -Version 1.2.3.4 -Architecture x64 -PackageFileName Journal.msix -ContentFolder x -LicenseFileName 9N318R854RHH_License.xml
+    $PSScriptRootSaved = $PSScriptRoot; $PSScriptRoot = $root
+    $spec = Get-FrameworkMinVersionDeploymentTypeSpec -AppName Example.App -Package $release.Packages[-1] -DeviceArch x64 -ContentFolder x -LicenseFileName 9N318R854RHH_License.xml
+    $PSScriptRoot = $PSScriptRootSaved
     $detect = [scriptblock]::Create($spec.DetectionScript)
     function Get-AppxProvisionedPackage { [pscustomobject]@{PackageName='Example.App_1.2.3.4_x64__test';Version='1.2.3.4'} }
     function Get-ItemProperty { $mockRecord }
@@ -110,8 +112,8 @@ try {
     Assert-Check ((& $detect) -eq 'Installed') 'Licensed copy is detected as installed'
     Remove-Item Function:Get-ItemProperty, Function:Get-AppxProvisionedPackage
     $pkg = $release.Packages[-1]
-    Copy-VerifiedContent "$temp/stage" $pkg $null ''
-    Copy-VerifiedContent "$temp/stage" $pkg $null ''
+    $null = Copy-VerifiedContent "$temp/stage" $pkg $null ''
+    $null = Copy-VerifiedContent "$temp/stage" $pkg $null ''
     [IO.File]::WriteAllBytes("$temp/stage/Journal.msix",[byte[]]::new($pkg.File.Length))
     Assert-Rejected { Copy-VerifiedContent "$temp/stage" $pkg $null '' } 'Staged SHA-256 mismatch'
     $mockApp = [pscustomobject]@{LocalizedDisplayName='Example.App';CI_ID=7;ModelName='Scope/Test';SoftwareVersion='2.0.0.0';LocalizedDescription='Other tool'}
@@ -130,7 +132,7 @@ try {
     if ($IsLinux) {
         $site = "$temp/site"
         $null = [IO.Directory]::CreateDirectory("$site/docs/video-guides")
-        Copy-Item "$root/StorePackage.ps1" $site
+        Copy-Item "$root/StorePackage.ps1","$root/Install-StoreApp.ps1" $site
         Copy-Item "$root/docs/video-guides/PackageManifest.ps1" "$site/docs/video-guides"
         $src = $ast.Extent.Text
         foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
@@ -145,7 +147,7 @@ try {
         function Get-CMApplication {
             param($Name)
             $lib = $Name -eq 'Example.Library (x64)'
-            $loc = if ($lib) { "$share/_Frameworks/Example.Library/v.1.2.3.4.x64" } else { "$share/Example.App/v.1.2.3.4" }
+            $loc = if ($lib) { "$share/_Frameworks/Example.Library/v.1.2.3.4.x64" } elseif ($unfinishedApp.Added) { "$share/Example.App/v.1.2.3.4.script" } else { "$share/Example.App/v.1.2.3.4" }
             $key = if ($lib) { 'Library' } else { 'App' }
             [pscustomobject]@{LocalizedDisplayName=$Name;CI_ID=7;ModelName="Scope/$key";SoftwareVersion='1.2.3.4'
                 LocalizedDescription='[WindowsStoreOfflineToolkit:v3] example'
@@ -214,6 +216,7 @@ try {
         Assert-Check (![IO.Directory]::Exists($sourcePath) -and [IO.Directory]::Exists($unrelated) -and
             [IO.Directory]::Exists("$share/_Frameworks")) 'Scoped cleanup preserves unrelated folders and frameworks'
     }
+    if ($IsLinux) { . "$PSScriptRoot/Publisher.ps1" }
     [IO.File]::WriteAllText("$d/9N318R854RHH_License.xml",'<changed/>')
     Assert-Rejected { Test-StoreRelease $d x64 $r.ManifestHash } 'Package verification failed'
     Write-Host "$script:count offline checks passed."

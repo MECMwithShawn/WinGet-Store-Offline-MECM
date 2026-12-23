@@ -4,6 +4,16 @@
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 
+function Get-StorePublisherId {
+    # The 13 characters at the end of a package full name (Microsoft = 8wekyb3d8bbwe):
+    # the first 8 bytes of SHA-256(UTF-16 publisher), base32 with Crockford's alphabet.
+    param([string]$Publisher)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash([Text.Encoding]::Unicode.GetBytes($Publisher)) } finally { $sha.Dispose() }
+    $bits = -join ($hash[0..7] | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0') }) + '0'
+    -join (0..12 | ForEach-Object { '0123456789abcdefghjkmnpqrstvwxyz'[[Convert]::ToInt32($bits.Substring($_ * 5, 5), 2)] })
+}
+
 function Read-StoreXml {
     param($Archive, [string]$EntryName)
     $entry = $Archive.GetEntry($EntryName)
@@ -58,9 +68,14 @@ function Read-StorePackage {
             throw "Invalid package identity in $File"
         }
         $deps = @($manifest.SelectNodes("./*[local-name()='Dependencies']/*[local-name()='PackageDependency']"))
+        $minOs = $manifest.SelectNodes("./*[local-name()='Dependencies']/*[local-name()='TargetDeviceFamily']") |
+            Where-Object { $_.GetAttribute('Name') -in 'Windows.Desktop','Windows.Universal' -and $_.GetAttribute('MinVersion') } |
+            ForEach-Object { $_.GetAttribute('MinVersion') } | Sort-Object { [version]$_ } | Select-Object -First 1
         [pscustomobject]@{
             File = $File
             Name = $File.Name
+            IsBundle = ($File.Extension -like '*bundle')
+            MinOSVersion = $(if ($minOs) { [string]$minOs } else { '10.0.0.0' })
             Identity = [pscustomobject]@{
                 PackageName = [string]$id.Name
                 Version = [string]$id.Version
