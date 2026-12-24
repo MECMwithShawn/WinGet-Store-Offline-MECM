@@ -127,21 +127,6 @@ function Set-MECMConsoleFolder {
         $targetObjectType = if ($isGroup) { [uint32]224 } else { [uint32]6000 }
         $actualHierarchy = [System.Collections.Generic.List[string]]::new($FolderHierarchy)
 
-        # Discover or normalize top-level root folder name in MECM
-        if ($SiteCode) {
-            try {
-                $ns = "root\sms\site_$SiteCode"
-                if ($isGroup) {
-                    # Search for any existing container node under Application Groups (ObjectType = 224)
-                    $existingGroupNode = Get-CimInstance -Namespace $ns -ClassName SMS_ObjectContainerNode -Filter "ObjectType = 224 and ParentContainerNodeID = 0 and (Name = '$($FolderHierarchy[0])' or Name = 'Windows Store Apps' or Name = 'Windows Store Applications')" -ErrorAction SilentlyContinue | Select-Object -First 1
-                    
-                    if ($existingGroupNode) {
-                        $actualHierarchy[0] = $existingGroupNode.Name
-                    }
-                }
-            } catch { }
-        }
-
         # Method A: Try native Move-CMObject first (for Applications)
         $moved = $false
         if (-not $isGroup) {
@@ -167,7 +152,7 @@ function Set-MECMConsoleFolder {
             $parentContainerID = [uint32]0
             foreach ($seg in $actualHierarchy) {
                 if ([string]::IsNullOrWhiteSpace($seg)) { continue }
-                $node = Get-CimInstance -Namespace $ns -ClassName SMS_ObjectContainerNode -Filter "ObjectType = $targetObjectType and ParentContainerNodeID = $parentContainerID and Name = '$seg'" -ErrorAction SilentlyContinue
+                $node = Get-CimInstance -Namespace $ns -ClassName SMS_ObjectContainerNode -Filter "ObjectType = $targetObjectType and ParentContainerNodeID = $parentContainerID and Name = '$($seg -replace "'","\'")'" -ErrorAction SilentlyContinue
                 if (-not $node) {
                     $node = New-CimInstance -Namespace $ns -ClassName SMS_ObjectContainerNode -Property @{
                         Name                  = $seg
@@ -499,6 +484,25 @@ $check
         RuntimeMinutes     = $(if ($Package.IsFramework) { 30 } else { 60 })
         ExtraFiles         = $files
     }
+}
+
+function Get-ContentId($Name) {
+    # From MECM each time: the console cmdlets give every content change a new ID.
+    ([regex]::Matches([string](Get-CMApplication -Name $Name -ErrorAction Stop).SDMPackageXML, '<Content\s[^>]*?ContentId="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) -join ' '
+}
+
+function Update-AppContent([string]$Name) {
+    # Update-CMDistributionPoint refuses some applications with only a warning ("The application has changed, please
+    # refresh it"). The distribution points then keep the old files. Setting the same content folder again works there.
+    $dt = Get-CMDeploymentType -ApplicationName $Name -ErrorAction Stop
+    $refused = $null
+    Update-CMDistributionPoint -ApplicationName $Name -DeploymentTypeName $dt.LocalizedDisplayName -WarningVariable refused -WarningAction SilentlyContinue -ErrorAction Stop
+    if (!$refused) { return $true }
+    if ($dt.Technology -ne 'Script') { return $false }
+    $before = Get-ContentId $Name
+    $folder = @(Get-ContentSources (Get-CMApplication -Name $Name -ErrorAction Stop))[0]
+    $null = Set-CMScriptDeploymentType -ApplicationName $Name -DeploymentTypeName $dt.LocalizedDisplayName -ContentLocation $folder -ErrorAction Stop
+    return (Get-ContentId $Name) -ne $before
 }
 
 function Set-FrameworkMinVersionDeploymentType {
@@ -1117,7 +1121,10 @@ try {
     $problems = @(foreach ($release in $releases) { (New-PublishPlan $release).Problems })
     if ($DistributeContent -and !$WhatIfPreference) {
         if ($DPGroupName) {
-            if (!@(Get-CMDistributionPointGroup -Name $DPGroupName -ErrorAction Stop | Where-Object Name -eq $DPGroupName).Count) { $problems += "There is no distribution point group named '$DPGroupName'." }
+            $dpGroup = @(Get-CMDistributionPointGroup -Name $DPGroupName -ErrorAction Stop | Where-Object Name -eq $DPGroupName)
+            if (!$dpGroup.Count) { $problems += "There is no distribution point group named '$DPGroupName'." }
+            # MECM accepts content for an empty group and sends it nowhere.
+            elseif ($dpGroup[0].MemberCount -eq 0) { $problems += "Distribution point group '$DPGroupName' has no distribution points, so nothing would be sent. Add one to the group, or use -SiteServer." }
         } elseif (!@(Get-CMDistributionPoint -SiteSystemServerName $SiteServer -ErrorAction Stop | Where-Object { $_ }).Count) {
             $servers = @(Get-CMDistributionPoint -ErrorAction Stop | Where-Object { $_ } | ForEach-Object { ([string]$_.NetworkOSPath).Trim('\') }) -join ', '
             $problems += "There is no distribution point named '$SiteServer'. Use -DPGroupName, or give the full server name in -SiteServer. This site has: $servers."
@@ -1234,6 +1241,7 @@ try {
         $sequenceApps[$main.PackageName] = $names
         if ($DistributeContent) {
             $target = if ($DPGroupName) { @{DistributionPointGroupName=$DPGroupName} } else { @{DistributionPointName=$SiteServer} }
+            $notSent = @()
             foreach ($name in $names) {
                 # Content that is new here can still be old on another distribution point.
                 $update = $changed -contains $name -and $createdNow -notcontains $name
@@ -1243,11 +1251,9 @@ try {
                     # An earlier run may have changed the content without sending it, so always update.
                     $update = $true
                 }
-                if ($update) {
-                    $dt = Get-CMDeploymentType -ApplicationName $name -ErrorAction Stop
-                    Update-CMDistributionPoint -ApplicationName $name -DeploymentTypeName $dt.LocalizedDisplayName -ErrorAction Stop
-                }
+                if ($update -and !(Update-AppContent $name)) { $notSent += $name }
             }
+            if ($notSent) { throw "MECM did not take the changed content of $($notSent -join ', '). Use Update Content on the deployment type in the console before deployment." }
             # The group has no content of its own. Its applications carry it.
             Write-Host 'Distribution requested or already configured. Verify Content Status before deployment.'
         } elseif ($changed.Count) { Write-Warning 'Content changed. Update the distribution points before deployment, or run this again with -DistributeContent.' }

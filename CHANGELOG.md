@@ -4,6 +4,19 @@ All notable changes to the WinGet Store Offline MECM toolkit.
 
 ---
 
+## v1.1.1
+
+### Install-StoreApp.ps1
+
+- Apps installed during OSD now stay. Windows dropped them at the first sign-in after Windows setup (event 809 in the AppXDeploymentServer log), because they were provisioned without `-Regions all`. On Windows Server the parameter is left out, because only Windows client supports it.
+- To update apps published with an earlier version, run Publish-MECMStoreApp.ps1 again with `-UpdateExisting -DistributeContent`.
+
+### Publish-MECMStoreApp.ps1
+
+- Changed content now reaches the distribution points when MECM refuses the normal update ("The application has changed, please refresh it"). If that fails too, the run stops and names the applications.
+- An empty distribution point group in `-DPGroupName` now stops the run before any change. Before, nothing was sent and no error was shown.
+- `-ConsoleRootFolder` now also applies to application groups when a "Windows Store Applications" or "Windows Store Apps" folder exists.
+
 ## v1.1.0
 
 ### Publish-MECMStoreApp.ps1

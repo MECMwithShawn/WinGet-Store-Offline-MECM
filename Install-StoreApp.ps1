@@ -158,6 +158,10 @@ try {
     $started = Get-Date
     $install = @{ Online = $true; PackagePath = $package }
     if ($license) { $install.LicensePath = $license } else { $install.SkipLicense = $true }
+    # Without -Regions, an app installed during OSD is dropped at the first sign-in after Windows setup (AppX event 809).
+    # The parameter works on Windows client only, not on Windows Server.
+    $isClient = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\ProductOptions' -ErrorAction SilentlyContinue).ProductType -eq 'WinNT'
+    if ($isClient -and (Get-Command Add-AppxProvisionedPackage).Parameters.ContainsKey('Regions')) { $install.Regions = 'all' }
     $restart = $false
     try {
         $result = Add-AppxProvisionedPackage @install

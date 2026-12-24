@@ -151,6 +151,31 @@ Assert-Check ((Publish-Mock $lic @{ContentShare=$s;DistributeContent=$true;SiteS
 [IO.File]::AppendAllText("$s/Example.App/v.1.2.3.4.script/Install-StoreApp.ps1",'# older'); $mecm.Resent = @()
 Assert-Check ((Publish-Mock $lic @{ContentShare=$s;UpdateExisting=$true;DistributeContent=$true;DPGroupName='Pilot DPs'}) -eq 'done' -and $mecm.Resent -contains 'Example.App') 'Changed content for a new target also reaches the old one'
 
+# Seen on a real site: MECM refuses the update of some applications with only a warning, and keeps the old content.
+[IO.File]::AppendAllText("$s/Example.App/v.1.2.3.4.script/Install-StoreApp.ps1",'# older'); $mecm.Resent = @(); $mecm.Refuse = @('Example.App')
+$oldId = $mecm.Apps['Example.App'].Types[0].ContentId; $command = $mecm.Apps['Example.App'].Types[0].InstallCommand
+$again = @{ContentShare=$s;UpdateExisting=$true;DistributeContent=$true;SiteServer='CM1.test'}
+Assert-Check ((Publish-Mock $lic $again) -eq 'done' -and $mecm.Apps['Example.App'].Types[0].ContentId -ne $oldId -and $mecm.Apps['Example.App'].Types[0].InstallCommand -eq $command -and $mecm.Resent -notcontains 'Example.App') 'Content MECM refuses to update is sent by setting its folder again'
+$mecm.KeepId = $true
+Assert-Check ((Publish-Mock $lic $again) -match 'did not take the changed content of Example\.App\.') 'If that does not work either, the run stops and names the application'
+$mecm.KeepId = $false; $mecm.Refuse = @()
+Reset-Site; $s = New-Share
+Assert-Check ((Publish-Mock $lic @{ContentShare=$s;DistributeContent=$true;DPGroupName='Empty DPs'}) -match "group 'Empty DPs' has no distribution points" -and !$mecm.Writes) 'An empty distribution point group stops the run before any change'
+
+# The folder in -ConsoleRootFolder is used for application groups too, also when a default one exists.
+. ([scriptblock]::Create(($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-MECMConsoleFolder'},$true)[0].Extent.Text)))
+$mecm.Nodes = @([pscustomobject]@{Name='Windows Store Applications';ObjectType=224;ParentContainerNodeID=0;ContainerNodeID=5}); $mecm.Moves = @()
+function Get-CimInstance { [CmdletBinding()]param($Namespace,$ClassName,$Filter)
+    foreach ($n in $mecm.Nodes) { if ($Filter -match "ParentContainerNodeID = $($n.ParentContainerNodeID)\b" -and $Filter.Replace("\'","'").Contains("Name = '$($n.Name)'")) { $n } } }
+function New-CimInstance { [CmdletBinding()]param($Namespace,$ClassName,$Property) $n = [pscustomobject](@{ContainerNodeID=10+$mecm.Nodes.Count}+$Property); $mecm.Nodes += $n; $n }
+function Invoke-CimMethod { [CmdletBinding()]param($Namespace,$ClassName,$MethodName,$Arguments) $mecm.Moves += $Arguments.TargetContainerNodeID }
+function Get-FolderOf($Id) { $n = $mecm.Nodes | Where-Object ContainerNodeID -eq $Id; if ($n) { "$(Get-FolderOf $n.ParentContainerNodeID)/$($n.Name)" } }
+foreach ($folder in "Store's Apps",'Windows Store Applications') {
+    Set-MECMConsoleFolder -RootType ApplicationGroup -FolderHierarchy $folder,'Example.App' -InputObject ([pscustomobject]@{ModelName='Scope/Group'}) -SiteCode TST
+    Assert-Check ((Get-FolderOf $mecm.Moves[-1]) -eq "/$folder/Example.App") "Application groups go to the console folder '$folder'"
+}
+Remove-Item Function:Get-CimInstance,Function:New-CimInstance,Function:Invoke-CimMethod
+
 # 7. One application name, two architectures
 $x86 = New-Release "$rel/x86" Example.One 3.0.0.0 2.0.0.0 -Architecture x86
 Reset-Site; $s = New-Share; $null = Publish-Mock $one1 @{ContentShare=$s}
