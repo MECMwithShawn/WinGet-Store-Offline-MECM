@@ -83,6 +83,8 @@ function Read-StorePackage {
                 Publisher = [string]$id.Publisher
             }
             IsFramework = ($manifest.Properties.Framework -eq 'true')
+            # With this capability Windows skips its license check when the app opens (docs/offline-license.md).
+            SkipsLicenseCheck = (@($manifest.SelectNodes("./*[local-name()='Capabilities']/*[local-name()='Capability' and @Name='appLicensing']")).Count -gt 0)
             Dependencies = $deps
             Hash = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash
         }

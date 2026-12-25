@@ -557,7 +557,7 @@ function Set-FrameworkMinVersionDeploymentType {
 function Get-AppxPackageIcon {
     <#
     .SYNOPSIS
-        Extracts the highest-resolution logo image from an MSIX/AppX package.
+        Extracts the app's own icon from an MSIX/AppX package, as large as MECM allows.
     .OUTPUTS
         Absolute path to a temporary PNG file, or $null on failure.
     #>
@@ -608,107 +608,67 @@ function Get-AppxPackageIcon {
         [xml]$manifest = $reader.ReadToEnd()
         $reader.Dispose()
 
-        # --- PREFERRED: Extract EXE Icon for premium 3D look ---
-        # Traditional EXEs usually contain beautiful 3D icons, whereas UWP PNGs are often flat.
-        $exeName = $manifest.Package.Applications.Application.Executable | Select-Object -First 1
-        if (-not [string]::IsNullOrWhiteSpace($exeName)) {
-            $exeBase = [System.IO.Path]::GetFileName($exeName)
-            $targetExe = $null
-            $tempExe = $null
+        $iconDir  = Join-Path $env:TEMP 'MECMIcons'
+        $null     = [System.IO.Directory]::CreateDirectory($iconDir)
+        $safeBase = [System.IO.Path]::GetFileNameWithoutExtension($PackagePath) -replace '[^A-Za-z0-9_\-]', '_'
+        $iconPath = $null
 
-            # 1. Prefer System32 if the EXE exists there (e.g., Windows 11 Notepad 3D execution alias)
-            $sys32Path = Join-Path $env:windir "System32\$exeBase"
-            if (Test-Path -LiteralPath $sys32Path -ErrorAction SilentlyContinue) {
-                $targetExe = $sys32Path
-            } else {
-                # 2. Fall back to extracting the EXE directly from the MSIX package (e.g., Windows Terminal)
-                $exeEntry = $zip.Entries | Where-Object { ($_.FullName -replace '\\','/') -like "*$exeBase" } | Select-Object -First 1
-                if ($exeEntry) {
-                    $tempExe = Join-Path $env:TEMP "MECM_$exeBase"
-                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $tempExe, $true)
-                    $targetExe = $tempExe
+        # Every size and theme of the logos the manifest names, with the real pixel size from the PNG header.
+        $logoPaths = @(
+            (Select-Xml -Xml $manifest -XPath '//@Square44x44Logo' | Select-Object -First 1).Node.Value
+            (Select-Xml -Xml $manifest -XPath '//@Square150x150Logo' | Select-Object -First 1).Node.Value
+            (Select-Xml -Xml $manifest -XPath '//*[local-name()="Properties"]/*[local-name()="Logo"]' | Select-Object -First 1).Node.InnerText
+        ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() -replace '\\', '/' } | Select-Object -Unique
+        $logos = foreach ($logoPath in $logoPaths) {
+            $ext = [System.IO.Path]::GetExtension($logoPath)
+            $stem = $logoPath.Substring(0, $logoPath.Length - $ext.Length)
+            foreach ($entry in $zip.Entries) {
+                $name = $entry.FullName -replace '\\', '/'
+                if ($ext -ne '.png' -or $name -match 'contrast-' -or $name -notmatch ('^' + [regex]::Escape($stem) + '([._].*)?\.png$')) { continue }
+                $head = New-Object byte[] 24
+                $stream = $entry.Open()
+                try { $read = 0; while ($read -lt 24 -and ($n = $stream.Read($head, $read, 24 - $read)) -gt 0) { $read += $n } } finally { $stream.Dispose() }
+                $width = $head[18] * 256 + $head[19]
+                # MECM takes images up to 512x512.
+                if ($read -lt 24 -or $width -gt 512) { continue }
+                [pscustomobject]@{
+                    Entry = $entry; Width = $width
+                    AppIcon = [int]($name -match 'targetsize-' -and $width -ge 64)   # tiles often have a wide empty border
+                    # Software Center is white: take the light-theme version without a background plate.
+                    Plate = $(if ($name -match 'lightunplated') { 2 } elseif ($name -match 'unplated') { 1 } else { 0 })
                 }
             }
+        }
+        $logo = $logos | Sort-Object AppIcon, Width, Plate -Descending | Select-Object -First 1
 
-            if ($targetExe) {
+        # The icon inside the app's own EXE comes out at 32 pixels, so it is only for packages without a larger
+        # logo. Never use the EXE of the same name on this server: Windows Server's Paint has another icon.
+        if (!$logo -or $logo.Width -le 32) {
+            $exeName = [string]($manifest.Package.Applications.Application.Executable | Select-Object -First 1) -replace '\\', '/'
+            $exeEntry = if ($exeName) { $zip.Entries | Where-Object { ($_.FullName -replace '\\', '/') -eq $exeName } | Select-Object -First 1 }
+            if ($exeEntry) {
+                $tempExe = Join-Path $env:TEMP "MECM_$([System.IO.Path]::GetFileName($exeName))"
                 try {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $tempExe, $true)
                     Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
                     # ExtractAssociatedIcon returns Windows' generic program icon for an EXE without one.
                     if (-not ('StoreToolkit.IconCount' -as [type])) {
                         Add-Type -Namespace StoreToolkit -Name IconCount -MemberDefinition '[DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);'
                     }
-                    if ([StoreToolkit.IconCount]::ExtractIconEx($targetExe, -1, $null, $null, 0) -eq 0) { throw 'The EXE has no icon of its own.' }
-                    $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($targetExe)
-
-                    $iconDir  = Join-Path $env:TEMP 'MECMIcons'
-                    $null     = [System.IO.Directory]::CreateDirectory($iconDir)
-                    $safeBase = [System.IO.Path]::GetFileNameWithoutExtension($PackagePath) -replace '[^A-Za-z0-9_\-]', '_'
+                    if ([StoreToolkit.IconCount]::ExtractIconEx($tempExe, -1, $null, $null, 0) -eq 0) { throw 'The EXE has no icon of its own.' }
+                    $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($tempExe)
                     $iconPath = Join-Path $iconDir "${safeBase}_exe.png"
-                    
                     $icon.ToBitmap().Save($iconPath, [System.Drawing.Imaging.ImageFormat]::Png)
                     $icon.Dispose()
-                    if ($tempExe) { Remove-Item -LiteralPath $tempExe -Force -ErrorAction SilentlyContinue }
-                    
-                    $zip.Dispose()
-                    return $iconPath
                 } catch {
-                    # Silent fallback to flat PNGs if EXE extraction fails
-                    if ($tempExe) { try { Remove-Item -LiteralPath $tempExe -Force -ErrorAction SilentlyContinue } catch {} }
-                }
+                    Write-Verbose "No icon from $exeName, using the package logo: $($_.Exception.Message)"
+                    $iconPath = $null
+                } finally { Remove-Item -LiteralPath $tempExe -Force -ErrorAction SilentlyContinue }
             }
         }
-
-        # --- FALLBACK: Extract flat UWP PNG from MSIX ---
-        $candidateLogoPaths = @()
-        try { $candidateLogoPaths += (Select-Xml -Xml $manifest -XPath '//@Square150x150Logo').Node.Value | Select-Object -First 1 } catch {}
-        try { $candidateLogoPaths += (Select-Xml -Xml $manifest -XPath '//*[local-name()="Properties"]/*[local-name()="Logo"]').Node.InnerText.Trim() | Select-Object -First 1 } catch {}
-        try { $candidateLogoPaths += (Select-Xml -Xml $manifest -XPath '//@Square44x44Logo').Node.Value | Select-Object -First 1 } catch {}
-
-        $candidateLogoPaths = @($candidateLogoPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-
-        $iconPath = $null
-
-        $allMatches = @()
-        foreach ($rawLogoPath in $candidateLogoPaths) {
-            $rawLogoPath = $rawLogoPath -replace '\\', '/'
-            $logoDir  = ([System.IO.Path]::GetDirectoryName($rawLogoPath) -replace '\\', '/')
-            $logoBase = [System.IO.Path]::GetFileNameWithoutExtension($rawLogoPath)
-            $logoExt  = [System.IO.Path]::GetExtension($rawLogoPath)
-
-            $pattern = if ([string]::IsNullOrEmpty($logoDir)) { "$logoBase*$logoExt" } else { "$logoDir/$logoBase*$logoExt" }
-            $allMatches += @($zip.Entries | Where-Object { ($_.FullName -replace '\\','/') -like $pattern })
-        }
-
-        $bestEntry = $allMatches | Sort-Object {
-            $score = 0
-            if ($_.Name -match 'targetsize-(\d+)') {
-                $score = [int]$Matches[1] + 1000
-                if ($_.Name -match 'unplated') { $score += 500 }
-            }
-            elseif ($_.Name -match '\.scale-?(\d+)\.') { $score = [int]$Matches[1] }
-            elseif ($_.Name -match '_scale(\d+)')  { $score = [int]$Matches[1] }
-            else { $score = 100 }
-            $score
-        } -Descending | Where-Object {
-            # Prevent exceeding MECM's 512x512 limit
-            if ($_.Name -match '150x150' -and $_.Name -match 'scale-?(\d+)') {
-                [int]$Matches[1] -le 200
-            } elseif ($_.Name -match 'targetsize-(\d+)') {
-                [int]$Matches[1] -le 512
-            } else { $true }
-        } | Select-Object -First 1
-
-        if ($bestEntry) {
-            $iconDir  = Join-Path $env:TEMP 'MECMIcons'
-            $null     = [System.IO.Directory]::CreateDirectory($iconDir)
-            $safeBase = [System.IO.Path]::GetFileNameWithoutExtension($PackagePath) -replace '[^A-Za-z0-9_\-]', '_'
-            $logoExt  = [System.IO.Path]::GetExtension($bestEntry.Name)
-            $iconPath = Join-Path $iconDir "$safeBase$logoExt"
-
-            $es = $bestEntry.Open()
-            $fs = [System.IO.File]::Create($iconPath)
-            $es.CopyTo($fs)
-            $fs.Dispose(); $es.Dispose()
+        if (!$iconPath -and $logo) {
+            $iconPath = Join-Path $iconDir "$safeBase.png"
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($logo.Entry, $iconPath, $true)
         }
 
         $zip.Dispose()
@@ -1022,7 +982,10 @@ function New-PublishPlan {
     if (!$Quiet) {
         Write-Host "Target Application Group: $groupName"
         if ($licenseFile) { Write-Host "Store license: $($licenseFile.Name)" }
-        else { Write-Warning 'No offline license requested. Confirm deployment rights before proceeding.' }
+        else {
+            Write-Warning 'No offline license requested. Confirm deployment rights before proceeding.'
+            if (!$Release.Packages[-1].SkipsLicenseCheck) { Write-Warning "$($main.PackageName) does not declare appLicensing. Without a license, expect it not to open on offline PCs." }
+        }
     }
     $plans = foreach ($pkg in $Release.Packages) {
         $id = $pkg.Identity

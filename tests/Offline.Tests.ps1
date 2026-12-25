@@ -18,10 +18,10 @@ function Assert-Rejected([scriptblock]$Operation,$Pattern) {
     }
     throw "Expected rejection matching $Pattern"
 }
-function New-TestPackage($Path,$Name,$IsFramework,$Dependency) {
+function New-TestPackage($Path,$Name,$IsFramework,$Dependency,$Capability) {
     $dir = Join-Path $temp ([guid]::NewGuid().ToString('N'))
     $null = [IO.Directory]::CreateDirectory($dir)
-    $xml = '<Package><Identity Publisher="CN=Fixture" Name="'+$Name+'" Version="1.2.3.4" ProcessorArchitecture="x64"/><Properties><Framework>'+$IsFramework+'</Framework></Properties><Dependencies>'+$Dependency+'</Dependencies></Package>'
+    $xml = '<Package><Identity Publisher="CN=Fixture" Name="'+$Name+'" Version="1.2.3.4" ProcessorArchitecture="x64"/><Properties><Framework>'+$IsFramework+'</Framework></Properties><Dependencies>'+$Dependency+'</Dependencies>'+$Capability+'</Package>'
     [IO.File]::WriteAllText((Join-Path $dir 'AppxManifest.xml'),$xml)
     [IO.Compression.ZipFile]::CreateFromDirectory($dir,$Path)
 }
@@ -44,7 +44,11 @@ function winget {
         New-TestPackage "$dir/Dependencies/Library.appx" Example.Library true ''
     }
     if ($mode -ne 'missingApp') {
-        New-TestPackage "$dir/Journal.msix" Example.App false '<PackageDependency Name="Example.Library" Publisher="CN=Fixture" MinVersion="1.0.0.0"/>'
+        $capability = switch ($mode) {
+            'optsOut' { '<Capabilities><r:Capability xmlns:r="urn:rescap" Name="runFullTrust"/><r:Capability xmlns:r="urn:rescap" Name="appLicensing"/></Capabilities>' }
+            'fullTrust' { '<Capabilities><r:Capability xmlns:r="urn:rescap" Name="runFullTrust"/></Capabilities>' }
+        }
+        New-TestPackage "$dir/Journal.msix" Example.App false '<PackageDependency Name="Example.Library" Publisher="CN=Fixture" MinVersion="1.0.0.0"/>' $capability
     }
     if ($mode -eq 'platforms') {
         [IO.File]::Move("$dir/Journal.msix","$dir/App_1.0_Desktop_X64.msix")
@@ -91,6 +95,18 @@ try {
     $unlicensed = & $download -Id $id -OutDir "$temp/other" -SkipLicense
     $preview = & $publish -PackagePath $unlicensed.Directory -WhatIf *>&1 | Out-String
     Assert-Check ($preview -match 'No offline license requested' -and $preview -notmatch 'LicensePath') 'Explicit package-only mode'
+    Assert-Check ($preview -match 'does not declare appLicensing') 'Publisher warns about an unlicensed app that needs a license'
+    foreach ($case in @(@('ok',$false,$true),@('fullTrust',$false,$true),@('optsOut',$true,$false))) {
+        $mode = $case[0]
+        $said = & $download -Id $id -OutDir "$temp/cap-$mode" -SkipLicense *>&1 | Out-String -Width 400
+        Assert-Check (($said -match 'declares appLicensing') -eq $case[1] -and ($said -match 'does not declare appLicensing') -eq $case[2]) "License check without a license ($mode)"
+    }
+    $folder = (Get-ChildItem "$temp/cap-optsOut" -Recurse -Filter StoreRelease.json).DirectoryName
+    $preview = & $publish -PackagePath $folder -WhatIf *>&1 | Out-String -Width 400
+    Assert-Check ($preview -match 'No offline license requested' -and $preview -notmatch 'does not declare') 'Publisher does not warn when the app opts out'
+    $mode = 'ok'
+    $said = & $download -Id $id -OutDir "$temp/cap-licensed" *>&1 | Out-String -Width 400
+    Assert-Check ($said -notmatch 'appLicensing') 'No warning when the license was downloaded'
     $ast = [Management.Automation.Language.Parser]::ParseFile($publish,[ref]$null,[ref]$null)
     foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)) {
         if ($fn.Name -in 'Get-ManagedObject','Assert-GroupOrder','Assert-AppChange','Copy-VerifiedContent','Invoke-FileRetry','Get-FrameworkMinVersionDeploymentTypeSpec','Clear-StoreZone','Get-ContentSources','Get-DeviceArch') {
@@ -226,6 +242,33 @@ try {
         . "$PSScriptRoot/Publisher.ps1"
         . "$PSScriptRoot/Scenarios.ps1"
     }
+    # The icon is the package's own logo: large, in color, for a light background. Not a tile, not a contrast version.
+    $iconFn = [Management.Automation.Language.Parser]::ParseFile("$root/Publish-MECMStoreApp.ps1",[ref]$null,[ref]$null).Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AppxPackageIcon'},$true)
+    Assert-Check ($iconFn.Extent.Text -notmatch 'System32') 'Icons never come from the server'
+    function New-IconPackage($Path,$Logos) {
+        $dir = Join-Path $temp ([guid]::NewGuid().ToString('N'))
+        $null = [IO.Directory]::CreateDirectory("$dir/Assets/contrast-white")
+        [IO.File]::WriteAllText("$dir/AppxManifest.xml",'<Package xmlns:uap="urn:u"><Properties><Logo>Assets\Store.png</Logo></Properties><Applications><Application Executable="App\app.exe"><uap:VisualElements Square44x44Logo="Assets\List.png" Square150x150Logo="Assets\Tile.png"/></Application></Applications></Package>')
+        foreach ($name in $Logos.Keys) {
+            $png = New-Object byte[] 40
+            $png[18] = [Math]::Floor($Logos[$name] / 256); $png[19] = $Logos[$name] % 256
+            $png[30] = [byte]([Array]::IndexOf(@($Logos.Keys),$name) + 1)
+            [IO.File]::WriteAllBytes("$dir/Assets/$name",$png)
+        }
+        [IO.Compression.ZipFile]::CreateFromDirectory($dir,$Path)
+    }
+    $oldTemp = $env:TEMP; $env:TEMP = $temp
+    try {
+        . ([scriptblock]::Create($iconFn.Extent.Text))
+        $logos = [ordered]@{'List.targetsize-48.png'=48;'List.targetsize-256.png'=256;'List.targetsize-256_altform-unplated.png'=256;'List.targetsize-256_altform-lightunplated.png'=256
+            'contrast-white/List.targetsize-256_altform-lightunplated.png'=256;'List.contrast-black_targetsize-256.png'=256;'ListWide.targetsize-300.png'=300;'Tile.scale-200.png'=300;'Tile.scale-400.png'=600}
+        New-IconPackage "$temp/icon.msix" $logos
+        $icon = Get-AppxPackageIcon "$temp/icon.msix"
+        Assert-Check ([IO.File]::ReadAllBytes($icon)[30] -eq 4) 'Largest color app icon for a light background'
+        New-IconPackage "$temp/tile.msix" ([ordered]@{'Store.png'=50;'Tile.scale-200.png'=300;'Tile.scale-400.png'=600;'List.targetsize-48.png'=48})
+        $icon = Get-AppxPackageIcon "$temp/tile.msix"
+        Assert-Check ([IO.File]::ReadAllBytes($icon)[30] -eq 2) 'Without a large app icon: the largest logo MECM accepts'
+    } finally { $env:TEMP = $oldTemp }
     [IO.File]::WriteAllText("$d/9N318R854RHH_License.xml",'<changed/>')
     Assert-Rejected { Test-StoreRelease $d x64 $r.ManifestHash } 'Package verification failed'
     Write-Host "$script:count offline checks passed."

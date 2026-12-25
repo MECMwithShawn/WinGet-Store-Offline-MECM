@@ -128,6 +128,11 @@ function Save-StoreRelease {
         }
         $plan = @(Get-StorePlan $flat $Arch -CheckSignatures)
         $main = $plan[-1].Identity
+        if ($plan[-1].SkipsLicenseCheck) {
+            Write-Host "$($main.PackageName) declares appLicensing: Windows skips the license check when it opens."
+        } elseif ($SkipLicense) {
+            Write-Warning "$($main.PackageName) does not declare appLicensing. Without a license, expect it not to open on an offline PC. If it does open, that PC already has a license for it. Download it again without -SkipLicense to get the license."
+        }
         [ordered]@{
             ProductId=$ProductId; Package=$main.PackageName; Version=$main.Version
             Publisher=$main.Publisher; Arch=$Arch; LicenseHash=$licenseHash

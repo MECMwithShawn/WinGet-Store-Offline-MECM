@@ -4,6 +4,21 @@ All notable changes to the WinGet Store Offline MECM toolkit.
 
 ---
 
+## v1.1.2
+
+### Download-StoreApp.ps1
+
+- With `-SkipLicense`, the script reads the app's manifest and warns when the app doesn't declare `appLicensing`. Expect such an app not to open offline, unless the PC already has a license for it.
+
+### Publish-MECMStoreApp.ps1
+
+- The same warning when a release without a license is published.
+- Applications get the app's own logo from the package, up to 512 pixels. Before, some got a small icon, or the icon of a program with the same name on the server.
+
+### docs
+
+- New [offline license guide](docs/offline-license.md): what is in the file, which apps need it, which account can download it, and an app list.
+
 ## v1.1.1
 
 ### Install-StoreApp.ps1
