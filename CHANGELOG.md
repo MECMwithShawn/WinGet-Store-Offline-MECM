@@ -4,6 +4,14 @@ All notable changes to the WinGet Store Offline MECM toolkit.
 
 ---
 
+## v1.1.3
+
+### docs
+
+- [Offline license guide](docs/offline-license.md): the app list now comes from opening the apps on offline PCs without any license, and it shows that the result depends on the app version.
+- It quotes Microsoft's description of `appLicensing`. The v1.1.2 text said that no such page was found, which was wrong.
+- New section: Terminal and PowerShell without an account.
+
 ## v1.1.2
 
 ### Download-StoreApp.ps1
